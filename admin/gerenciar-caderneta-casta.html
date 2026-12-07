@@ -6,6 +6,7 @@
     <title>Gerenciar Caderneta & Casta - G EMPIRE</title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
     <link rel="stylesheet" href="css/menu-admin.css">
+    <link rel="stylesheet" href="css/caderneta-team-rewards.css">
     <script type="module" src="js/auth-guard.js"></script>
 
     <style>
@@ -140,6 +141,57 @@
             </select>
         </div>
 
+        <section class="team-reward-panel" aria-labelledby="team-reward-title">
+            <div class="team-reward-header">
+                <div>
+                    <span class="team-reward-eyebrow"><i class="fas fa-coins"></i> Recompensa da Caderneta</span>
+                    <h2 class="team-reward-title" id="team-reward-title">Prémio por completar uma equipa</h2>
+                    <p class="team-reward-description">Define os gCoins recebidos ao completar uma equipa e a Caderneta inteira. Cada prémio é pago uma vez por jogador e época.</p>
+                </div>
+                <span class="team-reward-season" id="caderneta-team-reward-season"></span>
+            </div>
+            <div class="team-reward-controls">
+                <div class="team-reward-field">
+                    <label for="caderneta-team-reward-club">Equipa</label>
+                    <select id="caderneta-team-reward-club" class="filter-select">
+                        <option value="">A carregar equipas…</option>
+                    </select>
+                </div>
+                <div class="team-reward-field">
+                    <label for="caderneta-team-reward-amount">Prémio por álbum a 100%</label>
+                    <div class="team-reward-amount-wrap">
+                        <input id="caderneta-team-reward-amount" type="number" min="0" step="1" placeholder="Ex.: 100" disabled>
+                        <span class="team-reward-currency">gCoins</span>
+                    </div>
+                </div>
+                <button id="save-caderneta-team-reward" class="btn-save team-reward-save" type="button" disabled>
+                    <i class="fas fa-save"></i> Guardar prémio da equipa
+                </button>
+            </div>
+            <p id="caderneta-team-reward-active-count" class="team-reward-context" aria-live="polite">A carregar equipas…</p>
+            <p id="caderneta-team-reward-status" class="team-reward-status" role="status" aria-live="polite"></p>
+
+            <div class="team-reward-subsection">
+                <div class="team-reward-subsection-copy">
+                    <h3>Prémio por completar a Caderneta inteira</h3>
+                    <p>É atribuído quando todos os cromos ativos da época estiverem colados. Define 0 para desativar.</p>
+                </div>
+                <div class="team-reward-controls album-reward-controls">
+                    <div class="team-reward-field">
+                        <label for="caderneta-album-reward-amount">Prémio da Caderneta completa</label>
+                        <div class="team-reward-amount-wrap">
+                            <input id="caderneta-album-reward-amount" type="number" min="0" step="1" placeholder="Ex.: 1000">
+                            <span class="team-reward-currency">gCoins</span>
+                        </div>
+                    </div>
+                    <button id="save-caderneta-album-reward" class="btn-save team-reward-save" type="button">
+                        <i class="fas fa-save"></i> Guardar prémio da Caderneta
+                    </button>
+                </div>
+                <p id="caderneta-album-reward-status" class="team-reward-status" role="status" aria-live="polite"></p>
+            </div>
+        </section>
+
         <div class="table-container">
             <table class="excel-table">
                 <thead>
@@ -226,11 +278,14 @@
         import { db } from './js/auth-guard.js';
         import { collection, getDocs, doc, setDoc, getDoc } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
         import { fetchUniqueSeasons, getPlayerSeasonData } from './js/player-season-helper.js';
+        import { createCadernetaTeamRewardEditor } from './js/caderneta-team-rewards.js';
 
         let allRawPlayers = [];
         let allPlayers = [];
         let clubsMap = new Map();
         let clubToCompMap = new Map();
+        let clubsCatalog = [];
+        let teamRewardEditor = null;
         let currentSortColumn = 'nome';
         let currentSortDirection = 'asc';
         let seasonsList = [];
@@ -327,12 +382,13 @@
                         currentSeason = e.target.value;
                         currentPage = 1;
                         processPlayersAndRender();
+                        teamRewardEditor?.render();
                     });
                 }
 
-                clubsSnap.forEach(d => {
-                    const data = d.data();
-                    clubsMap.set(d.id, data.nome);
+                clubsCatalog = clubsSnap.docs.map(d => ({...d.data(), id: d.id}));
+                clubsCatalog.forEach(data => {
+                    clubsMap.set(data.id, data.nome);
                     if (data.nome) {
                         const compName = data.competicao || data.liga || 'Geral';
                         clubToCompMap.set(data.nome.trim().toLowerCase(), compName);
@@ -346,6 +402,13 @@
                 }));
 
                 processPlayersAndRender();
+                teamRewardEditor = createCadernetaTeamRewardEditor({
+                    db,
+                    getClubs: () => clubsCatalog,
+                    getSeason: () => currentSeason,
+                    getActiveCount: getActiveCadernetaCountForClub
+                });
+                await teamRewardEditor.load();
                 initCadernetaModalLogic();
 
                 document.getElementById('loading-screen').style.display = 'none';
@@ -404,6 +467,37 @@
 
             populateFilters();
             renderTable();
+        }
+
+        function normalizeClubName(value = '') {
+            return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        }
+
+        function clubLookupKeys(value = '') {
+            const normalized = normalizeClubName(value);
+            if (!normalized) return [];
+            const words = normalized.split(/\s+/).filter(Boolean);
+            return [normalized, normalized.replace(/\s+/g, ''), words.map(word => word[0]).join('')];
+        }
+
+        function getClubIdForReward(player) {
+            const explicitClubId = player.originalSeasonData?.clubeId;
+            if (explicitClubId && clubsCatalog.some(club => club.id === explicitClubId)) return explicitClubId;
+            const playerKeys = new Set(clubLookupKeys(player.clube));
+            const resolvedClub = clubsCatalog.find(club => {
+                const clubKeys = new Set([club.nome, club.nome_en, club.codigoUrl].flatMap(clubLookupKeys));
+                return [...playerKeys].some(key => clubKeys.has(key));
+            });
+            return resolvedClub?.id || null;
+        }
+
+        function getActiveCadernetaCountForClub(clubId) {
+            return allPlayers.filter(player => {
+                const caderneta = player.originalSeasonData?.miniGames?.caderneta;
+                const hasValidCadernetaCard = caderneta?.estado === true
+                    && ['comum', 'raro', 'epico', 'lendario'].includes(caderneta.casta || 'comum');
+                return hasValidCadernetaCard && getClubIdForReward(player) === clubId;
+            }).length;
         }
 
         function populateFilters() {
@@ -495,6 +589,7 @@
 
                 player.cadernetaActive = newActive;
                 player.cadernetaCasta = newCasta;
+                teamRewardEditor?.render();
 
                 const toast = document.getElementById('toast');
                 if (toast) {
