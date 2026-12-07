@@ -9,18 +9,62 @@ let gamesDataMap = {};
 
 let currentSlide = 1;
 const totalSlides = 3;
+const tutorialStorageKey = (userId) => `giria:whowins:tutorial-complete:${userId}`;
+
+function hasSeenTutorialLocally(userId) {
+    if (!userId) return false;
+    try {
+        return localStorage.getItem(tutorialStorageKey(userId)) === 'true';
+    } catch (error) {
+        return false;
+    }
+}
+
+function markTutorialSeenLocally(userId) {
+    if (!userId) return;
+    try {
+        localStorage.setItem(tutorialStorageKey(userId), 'true');
+    } catch (error) {
+        console.warn('Não foi possível guardar localmente o estado do tutorial.', error);
+    }
+}
+
+function hasSeenTutorialInAnySeason(userData) {
+    return Object.entries(userData || {}).some(([season, seasonData]) =>
+        /^\d{4}\/\d{4}$/.test(season) && seasonData?.hasSeenWhoWinsTutorial === true
+    );
+}
+
+async function getTutorialProfileSeason() {
+    const configSnapshot = await getDoc(doc(db, 'paineis', 'configuracoes_gerais'));
+    const profileSeason = configSnapshot.exists() ? configSnapshot.data()?.temporadaAtual : null;
+    if (typeof profileSeason === 'string' && /^\d{4}\/\d{4}$/.test(profileSeason)) return profileSeason;
+    return getLatestSeason(db);
+}
+
+function showTutorialSlide(slideNumber) {
+    const nextSlideNumber = Math.max(1, Math.min(totalSlides, slideNumber));
+    document.querySelectorAll('.tutorial-slide').forEach((slide, index) => {
+        slide.classList.toggle('active', index + 1 === nextSlideNumber);
+    });
+    currentSlide = nextSlideNumber;
+    if (currentSlide === totalSlides) void loadArenaCards();
+}
+
 window.nextSlide = () => {
-    document.getElementById(`slide-${currentSlide}`).classList.remove('active');
-    currentSlide++;
-    document.getElementById(`slide-${currentSlide}`).classList.add('active');
-    if (currentSlide === 3) loadArenaCards();
+    if (currentSlide >= totalSlides) {
+        void window.closeTutorial();
+        return;
+    }
+    showTutorialSlide(currentSlide + 1);
 };
 window.closeTutorial = async () => {
     document.getElementById('tutorial-popup').style.display = 'none';
+    markTutorialSeenLocally(currentUserId);
     if (currentUserId) {
         const userDocRef = doc(db, 'users', currentUserId);
         try {
-            const seasonLabel = await getLatestSeason(db);
+            const seasonLabel = await getTutorialProfileSeason();
             const userSnapshot = await getDoc(userDocRef);
             const seasonData = userSnapshot.exists() ? getSeasonData(userSnapshot.data(), seasonLabel) : {};
             await updateDoc(userDocRef, {
@@ -110,8 +154,12 @@ function checkPageAccess(userInfo, accessSettings) {
 async function getUserStatus(userId) {
     const userDoc = await getDoc(doc(db, 'users', userId));
     if (userDoc.exists() && userDoc.data().aceite === "Yes") {
+        const userData = userDoc.data();
         const seasonLabel = await getLatestSeason(db);
-        return mergeUserSeasonData(userDoc.data(), seasonLabel);
+        return {
+            ...mergeUserSeasonData(userData, seasonLabel),
+            hasSeenWhoWinsTutorial: hasSeenTutorialInAnySeason(userData)
+        };
     }
     return null;
 }
@@ -180,7 +228,7 @@ onAuthStateChanged(auth, async (user) => {
         document.querySelector('.loading-spinner').classList.add('hidden');
         setTimeout(async () => {
             await loadGames(arenaNameToLoad);
-            const hasSeenTutorial = userInfo.hasSeenWhoWinsTutorial || false;
+            const hasSeenTutorial = userInfo.hasSeenWhoWinsTutorial || hasSeenTutorialLocally(currentUserId);
             if (!hasSeenTutorial) {
                 setTimeout(() => {
                     document.getElementById('tutorial-popup').style.display = 'flex';
