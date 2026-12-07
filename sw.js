@@ -68,28 +68,21 @@ self.addEventListener('activate', (event) => {
 });
 
 async function networkFirst(request) {
+  const cache = await caches.open(APP_SHELL_CACHE);
+
   try {
     const networkResponse = await fetch(request);
     if (networkResponse && networkResponse.ok) {
-      const cache = await caches.open(APP_SHELL_CACHE);
-      cache.put(request, networkResponse.clone());
+      void cache.put(request, networkResponse.clone()).catch(() => Promise.resolve());
       return networkResponse;
     }
-  } catch (error) {
-    const cache = await caches.open(APP_SHELL_CACHE);
+
     const cachedResponse = await cache.match(request);
-    if (cachedResponse) {
-      return cachedResponse;
-    }
+    return cachedResponse || networkResponse;
+  } catch {
+    const cachedResponse = await cache.match(request);
+    return cachedResponse || Response.error();
   }
-
-  const cache = await caches.open(APP_SHELL_CACHE);
-  const fallbackResponse = await cache.match(request);
-  if (fallbackResponse) {
-    return fallbackResponse;
-  }
-
-  return Response.error();
 }
 
 async function staleWhileRevalidate(request) {
