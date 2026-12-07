@@ -539,17 +539,11 @@
                             <div>
                                 <span class="team-reward-eyebrow"><i class="fas fa-trophy"></i> Prémios da Caderneta</span>
                                 <h2 class="team-reward-title" id="mg-caderneta-reward-title">Quanto recebem os jogadores?</h2>
-                                <p class="team-reward-description">Configura os prémios da época indicada. Cada prémio é pago uma vez por jogador e época; define 0 para desativar.</p>
+                                <p class="team-reward-description">O mesmo valor é pago uma vez por jogador, por cada equipa completada e por época. O prémio da Caderneta inteira é separado. Define 0 para desativar o prémio das equipas.</p>
                             </div>
                             <span class="team-reward-season" id="mg-caderneta-reward-season"></span>
                         </div>
-                        <div class="team-reward-controls">
-                            <div class="team-reward-field">
-                                <label for="mg-caderneta-reward-club">Prémio por equipa</label>
-                                <select id="mg-caderneta-reward-club" style="width: 100%; background: #0b101a; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; color: #fff; padding: 11px 13px;">
-                                    <option value="">A carregar equipas…</option>
-                                </select>
-                            </div>
+                        <div class="team-reward-controls team-reward-single-value">
                             <div class="team-reward-field">
                                 <label for="mg-caderneta-reward-amount">gCoins por equipa completa</label>
                                 <div class="team-reward-amount-wrap">
@@ -557,11 +551,10 @@
                                     <span class="team-reward-currency">gCoins</span>
                                 </div>
                             </div>
-                            <button id="mg-caderneta-reward-save-team" class="btn-save team-reward-save" type="button" disabled>
-                                <i class="fas fa-save"></i> Guardar equipa
+                            <button id="mg-caderneta-reward-save-team" class="btn-save team-reward-save" type="button">
+                                <i class="fas fa-save"></i> Guardar prémio das equipas
                             </button>
                         </div>
-                        <p id="mg-caderneta-reward-active-count" class="team-reward-context" aria-live="polite">Escolhe uma equipa para consultar o prémio.</p>
                         <p id="mg-caderneta-reward-status" class="team-reward-status" role="status" aria-live="polite"></p>
 
                         <div class="team-reward-subsection">
@@ -1159,18 +1152,14 @@
     const formTitle = document.getElementById('form-title');
     const mgCadernetaSettings = document.getElementById('mg-caderneta-settings');
     const mgCadernetaPackFields = document.getElementById('mg-caderneta-pack-fields');
-    let cadernetaRewardClubs = [];
     let cadernetaRewardSeason = '';
     const cadernetaRewardEditor = createCadernetaTeamRewardEditor({
         db,
-        getClubs: () => cadernetaRewardClubs,
         getSeason: () => cadernetaRewardSeason,
         ids: {
-            club: 'mg-caderneta-reward-club',
-            amount: 'mg-caderneta-reward-amount',
-            activeCount: 'mg-caderneta-reward-active-count',
-            status: 'mg-caderneta-reward-status',
-            save: 'mg-caderneta-reward-save-team',
+            teamAmount: 'mg-caderneta-reward-amount',
+            teamStatus: 'mg-caderneta-reward-status',
+            saveTeam: 'mg-caderneta-reward-save-team',
             albumAmount: 'mg-caderneta-album-reward-amount',
             albumStatus: 'mg-caderneta-album-reward-status',
             saveAlbum: 'mg-caderneta-album-reward-save',
@@ -1181,18 +1170,13 @@
 
     async function loadCadernetaRewardSettings() {
         try {
-            const [clubsSnapshot, season] = await Promise.all([
-                getDocs(collection(db, 'clubes')),
-                getLatestSeason(db)
-            ]);
-            cadernetaRewardClubs = clubsSnapshot.docs.map(clubDoc => ({...clubDoc.data(), id: clubDoc.id}));
-            cadernetaRewardSeason = season;
+            cadernetaRewardSeason = await getLatestSeason(db);
             await cadernetaRewardEditor.load();
         } catch (error) {
             console.error('Erro ao carregar configuração dos prémios da Caderneta:', error);
             const teamStatus = document.getElementById('mg-caderneta-reward-status');
             const albumStatus = document.getElementById('mg-caderneta-album-reward-status');
-            if (teamStatus) teamStatus.textContent = 'Não foi possível carregar as equipas e a época atual.';
+            if (teamStatus) teamStatus.textContent = 'Não foi possível carregar a época atual.';
             if (albumStatus) albumStatus.textContent = 'Não foi possível carregar a época atual.';
         }
     }

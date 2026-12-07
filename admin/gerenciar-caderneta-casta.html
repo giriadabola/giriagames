@@ -145,30 +145,23 @@
             <div class="team-reward-header">
                 <div>
                     <span class="team-reward-eyebrow"><i class="fas fa-coins"></i> Recompensa da Caderneta</span>
-                    <h2 class="team-reward-title" id="team-reward-title">Prémio por completar uma equipa</h2>
-                    <p class="team-reward-description">Define os gCoins recebidos ao completar uma equipa e a Caderneta inteira. Cada prémio é pago uma vez por jogador e época.</p>
+                    <h2 class="team-reward-title" id="team-reward-title">Prémio por completar qualquer equipa</h2>
+                    <p class="team-reward-description">Todas as equipas dão o mesmo prémio, uma vez por jogador, equipa e época. Define 0 para o desativar. O prémio da Caderneta inteira é separado.</p>
                 </div>
                 <span class="team-reward-season" id="caderneta-team-reward-season"></span>
             </div>
-            <div class="team-reward-controls">
+            <div class="team-reward-controls team-reward-single-value">
                 <div class="team-reward-field">
-                    <label for="caderneta-team-reward-club">Equipa</label>
-                    <select id="caderneta-team-reward-club" class="filter-select">
-                        <option value="">A carregar equipas…</option>
-                    </select>
-                </div>
-                <div class="team-reward-field">
-                    <label for="caderneta-team-reward-amount">Prémio por álbum a 100%</label>
+                    <label for="caderneta-team-reward-amount">gCoins por equipa completa</label>
                     <div class="team-reward-amount-wrap">
-                        <input id="caderneta-team-reward-amount" type="number" min="0" step="1" placeholder="Ex.: 100" disabled>
+                        <input id="caderneta-team-reward-amount" type="number" min="0" step="1" placeholder="Ex.: 100">
                         <span class="team-reward-currency">gCoins</span>
                     </div>
                 </div>
-                <button id="save-caderneta-team-reward" class="btn-save team-reward-save" type="button" disabled>
-                    <i class="fas fa-save"></i> Guardar prémio da equipa
+                <button id="save-caderneta-team-reward" class="btn-save team-reward-save" type="button">
+                    <i class="fas fa-save"></i> Guardar prémio das equipas
                 </button>
             </div>
-            <p id="caderneta-team-reward-active-count" class="team-reward-context" aria-live="polite">A carregar equipas…</p>
             <p id="caderneta-team-reward-status" class="team-reward-status" role="status" aria-live="polite"></p>
 
             <div class="team-reward-subsection">
@@ -404,9 +397,7 @@
                 processPlayersAndRender();
                 teamRewardEditor = createCadernetaTeamRewardEditor({
                     db,
-                    getClubs: () => clubsCatalog,
-                    getSeason: () => currentSeason,
-                    getActiveCount: getActiveCadernetaCountForClub
+                    getSeason: () => currentSeason
                 });
                 await teamRewardEditor.load();
                 initCadernetaModalLogic();
@@ -467,37 +458,6 @@
 
             populateFilters();
             renderTable();
-        }
-
-        function normalizeClubName(value = '') {
-            return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-        }
-
-        function clubLookupKeys(value = '') {
-            const normalized = normalizeClubName(value);
-            if (!normalized) return [];
-            const words = normalized.split(/\s+/).filter(Boolean);
-            return [normalized, normalized.replace(/\s+/g, ''), words.map(word => word[0]).join('')];
-        }
-
-        function getClubIdForReward(player) {
-            const explicitClubId = player.originalSeasonData?.clubeId;
-            if (explicitClubId && clubsCatalog.some(club => club.id === explicitClubId)) return explicitClubId;
-            const playerKeys = new Set(clubLookupKeys(player.clube));
-            const resolvedClub = clubsCatalog.find(club => {
-                const clubKeys = new Set([club.nome, club.nome_en, club.codigoUrl].flatMap(clubLookupKeys));
-                return [...playerKeys].some(key => clubKeys.has(key));
-            });
-            return resolvedClub?.id || null;
-        }
-
-        function getActiveCadernetaCountForClub(clubId) {
-            return allPlayers.filter(player => {
-                const caderneta = player.originalSeasonData?.miniGames?.caderneta;
-                const hasValidCadernetaCard = caderneta?.estado === true
-                    && ['comum', 'raro', 'epico', 'lendario'].includes(caderneta.casta || 'comum');
-                return hasValidCadernetaCard && getClubIdForReward(player) === clubId;
-            }).length;
         }
 
         function populateFilters() {
