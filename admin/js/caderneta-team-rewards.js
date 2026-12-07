@@ -19,37 +19,54 @@ function configuredAmount(value) {
     return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-export function createCadernetaTeamRewardEditor({
-    db,
-    getClubs,
-    getSeason,
-    getActiveCount = null,
-    ids = {}
-}) {
+function commonLegacyTeamAmount(teamRewards) {
+    if (!isRecord(teamRewards)) return null;
+    const values = Object.values(teamRewards).filter(value => Number.isSafeInteger(value) && value >= 0);
+    if (!values.length || new Set(values).size !== 1) return null;
+    return values[0];
+}
+
+export function createCadernetaTeamRewardEditor({db, getSeason, ids = {}}) {
     const defaults = {
-        club: 'caderneta-team-reward-club',
-        amount: 'caderneta-team-reward-amount',
-        activeCount: 'caderneta-team-reward-active-count',
-        status: 'caderneta-team-reward-status',
-        save: 'save-caderneta-team-reward',
+        teamAmount: 'caderneta-team-reward-amount',
+        teamStatus: 'caderneta-team-reward-status',
+        saveTeam: 'save-caderneta-team-reward',
         albumAmount: 'caderneta-album-reward-amount',
         albumStatus: 'caderneta-album-reward-status',
         saveAlbum: 'save-caderneta-album-reward',
         season: 'caderneta-team-reward-season'
     };
     const element = name => document.getElementById(ids[name] || defaults[name]);
-    const teamSelect = element('club');
-    const amountInput = element('amount');
-    const activeCount = element('activeCount');
-    const status = element('status');
-    const saveButton = element('save');
+    const teamAmountInput = element('teamAmount');
+    const teamStatus = element('teamStatus');
+    const saveTeamButton = element('saveTeam');
     const albumAmountInput = element('albumAmount');
     const albumStatus = element('albumStatus');
     const saveAlbumButton = element('saveAlbum');
     const seasonElement = element('season');
     const rewardsRef = doc(db, 'paineis', REWARDS_DOCUMENT);
-    let rewardsBySeason = {};
+    let teamAmountsBySeason = {};
+    let legacyTeamRewardsBySeason = {};
     let albumRewardsBySeason = {};
+
+    const requiredControls = [
+        ['teamAmount', teamAmountInput],
+        ['teamStatus', teamStatus],
+        ['saveTeam', saveTeamButton],
+        ['albumAmount', albumAmountInput],
+        ['albumStatus', albumStatus],
+        ['saveAlbum', saveAlbumButton]
+    ];
+    const missingControls = requiredControls
+        .filter(([, control]) => !control)
+        .map(([name]) => `#${ids[name] || defaults[name]}`);
+
+    if (missingControls.length) {
+        console.warn(
+            `Elementos em falta no editor de prémios da Caderneta: ${missingControls.join(', ')}. ` +
+            'Confirma se o HTML e o JavaScript publicados pertencem à mesma versão.'
+        );
+    }
 
     function showStatus(target, message, type = '') {
         if (!target) return;
@@ -61,47 +78,37 @@ export function createCadernetaTeamRewardEditor({
         if (seasonElement) seasonElement.textContent = `Época ${seasonLabel(getSeason())}`;
     }
 
-    function updateSelectedTeam() {
-        const clubId = teamSelect.value;
+    function updateTeamAmount() {
+        if (!teamAmountInput || !saveTeamButton || !teamStatus) return;
         const currentSeason = seasonKey(getSeason());
-        const seasonRewards = isRecord(rewardsBySeason[currentSeason]) ? rewardsBySeason[currentSeason] : {};
-        const amount = configuredAmount(seasonRewards[clubId]);
-        amountInput.value = clubId && amount !== null ? String(amount) : '';
-        amountInput.disabled = !clubId;
-        saveButton.disabled = !clubId || !currentSeason;
+        const explicitAmount = configuredAmount(teamAmountsBySeason[currentSeason]);
+        const legacyTeamRewards = legacyTeamRewardsBySeason[currentSeason];
+        const legacyAmount = commonLegacyTeamAmount(legacyTeamRewards);
+        const amount = explicitAmount ?? legacyAmount;
+        teamAmountInput.value = amount === null ? '' : String(amount);
+        saveTeamButton.disabled = !currentSeason;
+        updateSeasonLabel();
 
-        if (activeCount) {
-            if (!clubId) {
-                activeCount.textContent = 'Seleciona uma equipa para definir o prémio.';
-            } else if (typeof getActiveCount === 'function') {
-                const count = Number(getActiveCount(clubId)) || 0;
-                activeCount.textContent = `${count} ${count === 1 ? 'cromo ativo' : 'cromos ativos'} nesta equipa, nesta época.`;
-            } else {
-                activeCount.textContent = 'Prémio por completar esta equipa nesta época.';
-            }
+        if (explicitAmount === null && isRecord(legacyTeamRewards) && Object.keys(legacyTeamRewards).length && legacyAmount === null) {
+            showStatus(teamStatus, 'Os valores antigos variavam por equipa. Define o novo valor comum.', 'error');
+        } else if (explicitAmount === null && legacyAmount !== null) {
+            showStatus(teamStatus, 'Valor comum recuperado da configuração anterior; guarda para o fixar para todas as equipas.');
+        } else {
+            showStatus(teamStatus, '');
         }
-        showStatus(status, '');
     }
 
     function updateAlbumAmount() {
+        if (!albumAmountInput || !saveAlbumButton || !albumStatus) return;
         const currentSeason = seasonKey(getSeason());
         const amount = configuredAmount(albumRewardsBySeason[currentSeason]);
         albumAmountInput.value = amount === null ? '' : String(amount);
         saveAlbumButton.disabled = !currentSeason;
-        updateSeasonLabel();
         showStatus(albumStatus, '');
     }
 
     function render() {
-        const previousClubId = teamSelect.value;
-        const clubs = [...getClubs()]
-            .filter(club => club?.id && club.nome)
-            .sort((left, right) => left.nome.localeCompare(right.nome, 'pt-PT'));
-
-        teamSelect.replaceChildren(new Option('Escolhe uma equipa', ''));
-        clubs.forEach(club => teamSelect.add(new Option(club.nome, club.id)));
-        teamSelect.value = clubs.some(club => club.id === previousClubId) ? previousClubId : '';
-        updateSelectedTeam();
+        updateTeamAmount();
         updateAlbumAmount();
     }
 
@@ -109,7 +116,8 @@ export function createCadernetaTeamRewardEditor({
         const snapshot = await getDoc(rewardsRef);
         const data = snapshot.exists() ? snapshot.data() : {};
         return {
-            teams: isRecord(data.rewards) ? data.rewards : {},
+            teamAmounts: isRecord(data.teamRewardAmounts) ? data.teamRewardAmounts : {},
+            legacyTeams: isRecord(data.rewards) ? data.rewards : {},
             album: isRecord(data.albumRewards) ? data.albumRewards : {}
         };
     }
@@ -117,56 +125,54 @@ export function createCadernetaTeamRewardEditor({
     async function load() {
         try {
             const latest = await readLatestRewards();
-            rewardsBySeason = latest.teams;
+            teamAmountsBySeason = latest.teamAmounts;
+            legacyTeamRewardsBySeason = latest.legacyTeams;
             albumRewardsBySeason = latest.album;
             render();
         } catch (error) {
             console.error('Erro ao carregar prémios da Caderneta:', error);
             render();
-            showStatus(status, 'Não foi possível carregar os prémios guardados.', 'error');
+            showStatus(teamStatus, 'Não foi possível carregar os prémios guardados.', 'error');
             showStatus(albumStatus, 'Não foi possível carregar os prémios guardados.', 'error');
         }
     }
 
     async function saveTeamReward() {
-        const clubId = teamSelect.value;
+        if (!teamAmountInput || !saveTeamButton || !teamStatus) return;
         const currentSeason = seasonKey(getSeason());
-        const value = amountInput.value.trim() === '' ? 0 : Number(amountInput.value);
-        if (!clubId || !currentSeason) {
-            showStatus(status, 'Seleciona uma equipa e uma época.', 'error');
+        const value = teamAmountInput.value.trim() === '' ? 0 : Number(teamAmountInput.value);
+        if (!currentSeason) {
+            showStatus(teamStatus, 'Não foi possível determinar a época.', 'error');
             return;
         }
         if (!Number.isSafeInteger(value) || value < 0) {
-            showStatus(status, 'Indica um valor inteiro de gCoins igual ou superior a zero.', 'error');
-            amountInput.focus();
+            showStatus(teamStatus, 'Indica um valor inteiro de gCoins igual ou superior a zero.', 'error');
+            teamAmountInput.focus();
             return;
         }
 
-        saveButton.disabled = true;
-        saveButton.innerHTML = '<i class="fas fa-spinner fa-spin"></i> A guardar…';
-        showStatus(status, 'A guardar o prémio da equipa…');
+        saveTeamButton.disabled = true;
+        saveTeamButton.innerHTML = '<i class="fas fa-spinner fa-spin"></i> A guardar…';
+        showStatus(teamStatus, 'A guardar o prémio comum das equipas…');
         try {
             const latest = await readLatestRewards();
-            const currentSeasonRewards = isRecord(latest.teams[currentSeason]) ? latest.teams[currentSeason] : {};
-            const nextRewards = {
-                ...latest.teams,
-                [currentSeason]: {...currentSeasonRewards, [clubId]: value}
-            };
-            await setDoc(rewardsRef, {rewards: nextRewards}, {merge: true});
-            rewardsBySeason = nextRewards;
-            showStatus(status, value > 0
-                ? `Prémio guardado: ${value.toLocaleString('pt-PT')} gCoins por equipa completa.`
-                : 'Prémio desativado para esta equipa.', 'success');
+            const nextTeamAmounts = {...latest.teamAmounts, [currentSeason]: value};
+            await setDoc(rewardsRef, {teamRewardAmounts: nextTeamAmounts}, {merge: true});
+            teamAmountsBySeason = nextTeamAmounts;
+            showStatus(teamStatus, value > 0
+                ? `Prémio guardado: ${value.toLocaleString('pt-PT')} gCoins por cada equipa completa.`
+                : 'Prémio desativado para todas as equipas.', 'success');
         } catch (error) {
-            console.error('Erro ao guardar prémio da equipa:', error);
-            showStatus(status, 'Não foi possível guardar o prémio. Tenta novamente.', 'error');
+            console.error('Erro ao guardar o prémio comum das equipas:', error);
+            showStatus(teamStatus, 'Não foi possível guardar o prémio. Tenta novamente.', 'error');
         } finally {
-            saveButton.disabled = !teamSelect.value;
-            saveButton.innerHTML = '<i class="fas fa-save"></i> Guardar prémio da equipa';
+            saveTeamButton.disabled = !seasonKey(getSeason());
+            saveTeamButton.innerHTML = '<i class="fas fa-save"></i> Guardar prémio das equipas';
         }
     }
 
     async function saveAlbumReward() {
+        if (!albumAmountInput || !saveAlbumButton || !albumStatus) return;
         const currentSeason = seasonKey(getSeason());
         const value = albumAmountInput.value.trim() === '' ? 0 : Number(albumAmountInput.value);
         if (!currentSeason) {
@@ -199,9 +205,8 @@ export function createCadernetaTeamRewardEditor({
         }
     }
 
-    teamSelect.addEventListener('change', updateSelectedTeam);
-    saveButton.addEventListener('click', saveTeamReward);
-    saveAlbumButton.addEventListener('click', saveAlbumReward);
+    saveTeamButton?.addEventListener('click', saveTeamReward);
+    saveAlbumButton?.addEventListener('click', saveAlbumReward);
 
     return {load, render};
 }
