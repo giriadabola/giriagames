@@ -164,6 +164,7 @@ function readDerivedPerGameAverage(lines, statisticName) {
     }
     if (!total || !gamesPlayed || gamesPlayed.value <= 0) return null;
 
+    // O SofaScore antigo apresentava estas médias ao décimo; arredondar mantém o mesmo valor estatístico.
     const value = Number((total.value / gamesPlayed.value).toFixed(1));
     return {
         value,
@@ -205,7 +206,8 @@ function readDerivedPercentage(lines, statisticName) {
  *
  * Examples:
  *   Defesas por jogo 2.1 (66%)
- *   Golos 11 + Jogos realizados 29 => Golos por jogo 0.38
+ *   Passes precisos 950 + Jogos realizados 21 => 45.20 (valor numérico 45.2)
+ *   Passes precisos 45.2 (91%) => preservar 45.2 do formato antigo
  *
  * Asking for "Percentagem de defesas" returns 0.66, while asking for
  * "Defesas por jogo" returns 2.1.
