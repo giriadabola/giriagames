@@ -8,15 +8,55 @@ const PER_GAME_RAW_STATISTICS = new Set([
     'faltas sofridas',
     'intercecoes',
     'passes precisos',
+    'passes decisivos',
     'bolas longas precisas',
+    'cruzamentos precisos',
+    'dribles bem-sucedidos',
     'duelos ganhos',
+    'duelos no solo ganhos',
+    'duelos aereos ganhos',
+    'alivios',
+    'dribles sofridos',
+    'recuperacoes',
+    'bolas recuperadas',
+    'remates bloqueados',
+    'total de remates',
+    'toques',
+    'foras de jogo',
+    'total de duelos ganhos',
+    'bolas longas (precisas)',
+    'eficacia no proprio meio-campo',
+    'eficacia no meio-campo adv.',
     'defesas',
     'golos sofridos'
 ]);
 
+const PER_GAME_DECIMAL_PLACES = {
+    'golos por jogo': 2,
+    'remates bloqueados': 2,
+    'remates bloqueados por jogo': 2,
+    'foras de jogo': 2,
+    'cruzamentos precisos': 2
+};
+
 const LEGACY_PER_GAME_STATISTIC_ALIASES = {
     'duelos ganhos': ['Total de duelos ganhos'],
-    'bolas longas precisas': ['Bolas longas (precisas)']
+    'total de duelos ganhos': ['Total de duelos ganhos'],
+    'bolas longas precisas': ['Bolas longas (precisas)'],
+    'bolas longas (precisas)': ['Bolas longas (precisas)'],
+    'passes prec. no proprio meio-campo': ['Eficácia no próprio meio-campo'],
+    'passes prec. no meio-campo adv.': ['Eficácia no meio-campo adv.']
+};
+
+const PER_GAME_STATISTIC_SOURCE_ALIASES = {
+    'bolas recuperadas': ['Recuperações'],
+    'bolas recuperadas por jogo': ['Recuperações'],
+    'recuperacoes': ['Bolas recuperadas por jogo'],
+    'recuperacoes por jogo': ['Bolas recuperadas por jogo'],
+    'eficacia no proprio meio-campo': ['Passes prec. no próprio meio-campo'],
+    'eficacia no meio-campo adv.': ['Passes prec. no meio-campo adv.'],
+    'total de duelos ganhos': ['Duelos ganhos'],
+    'bolas longas (precisas)': ['Bolas longas precisas']
 };
 
 function normalizeLabel(value) {
@@ -147,7 +187,12 @@ function readDerivedPerGameAverage(lines, statisticName) {
     }
 
     // O limite do rótulo evita confundir, por exemplo, "Faltas" com "Faltas sofridas".
-    const total = readExplicitStatistic(lines, baseLabel);
+    const sourceLabels = [baseLabel, ...(PER_GAME_STATISTIC_SOURCE_ALIASES[normalizedName] || [])];
+    let total = null;
+    for (const sourceLabel of sourceLabels) {
+        total = readExplicitStatistic(lines, sourceLabel);
+        if (total) break;
+    }
     const gamesPlayed = readGamesPlayed(lines);
 
     // O formato antigo publicava algumas médias sem escrever "por jogo" no rótulo.
@@ -166,11 +211,17 @@ function readDerivedPerGameAverage(lines, statisticName) {
     }
     if (!total || !gamesPlayed || gamesPlayed.value <= 0) return null;
 
-    // O SofaScore antigo apresentava estas médias ao décimo; arredondar mantém o mesmo valor estatístico.
-    const value = Number((total.value / gamesPlayed.value).toFixed(1));
+    // O formato antigo usa uma casa na maioria das médias e duas quando estes valores são inferiores a 0,1.
+    const rawAverage = total.value / gamesPlayed.value;
+    const decimalPlaces = PER_GAME_DECIMAL_PLACES[normalizedName] === 2
+        && rawAverage > 0
+        && rawAverage < 0.1
+        ? 2
+        : 1;
+    const value = Number(rawAverage.toFixed(decimalPlaces));
     return {
         value,
-        display: value.toFixed(2),
+        display: value.toFixed(decimalPlaces),
         found: true,
         source: `${baseLabel} / Jogos realizados`
     };
@@ -208,7 +259,8 @@ function readDerivedPercentage(lines, statisticName) {
  *
  * Examples:
  *   Defesas por jogo 2.1 (66%)
- *   Passes precisos 950 + Jogos realizados 21 => 45.20 (valor numérico 45.2)
+ *   Passes precisos 1882 + Jogos realizados 29 => 64.9
+ *   Golos 2 + Jogos realizados 29 => Golos por jogo 0.07
  *   Passes precisos 45.2 (91%) => preservar 45.2 do formato antigo
  *
  * Asking for "Percentagem de defesas" returns 0.66, while asking for
