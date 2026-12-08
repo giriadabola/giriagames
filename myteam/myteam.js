@@ -2,7 +2,8 @@ import { db, auth } from '../core/firebase.js';
 import { callFinance } from '../core/finance-client.js';
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import { doc, getDoc, collection, getDocs, query, orderBy, limit, setDoc, addDoc, where, serverTimestamp, updateDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
-import { initRivalSquadsView } from '../core/rival-squads-view.js?v=1.0.1';
+import { initRivalSquadsView } from '../core/rival-squads-view.js?v=1.0.2';
+import { setPlayerImage } from '../core/player-image.js';
 import { getLatestSeason, getSeasonData, mergeUserSeasonData } from '../core/user-season.js';
 import { fetchOwnedPlayersForSeason } from '../core/player-season.js';
 import { readPlayerStatistic } from '../core/player-stats.js';
@@ -193,7 +194,7 @@ async function showPlayerCardPopup(playerId, clickedCardElement) {
         // 3. Populate all DOM elements
         playerStatCard.querySelector('#card-player-overall').textContent = player.overall || '--'; 
         playerStatCard.querySelector('#card-player-position').textContent = posicaoMapping[player.posicao] || player.posicao; 
-        playerStatCard.querySelector('#card-player-image img').src = player.imagem || 'placeholder.png'; 
+        setPlayerImage(playerStatCard.querySelector('#card-player-image img'), player);
         playerStatCard.querySelector('#card-player-name').textContent = player.nome; 
         
         const countryFlag = playerStatCard.querySelector('#card-country-flag'); 
@@ -548,7 +549,7 @@ function addPlayerToPosition(positionId, player) {
     if (!positionElement || !player) return; 
     positionElement.innerHTML = ''; 
     const playerImg = document.createElement('img'); 
-    playerImg.src = player.imagem || 'placeholder.png'; 
+    setPlayerImage(playerImg, player);
     playerImg.alt = player.nome; 
     positionElement.appendChild(playerImg); 
     positionElement.dataset.assignedPlayerId = player.id; 
@@ -959,7 +960,7 @@ function renderSellPlayers() {
 
                 playerItem.innerHTML = `
                     <div class="player-list-left">
-                        <img src="${player.imagem || 'placeholder.png'}" alt="${player.nome}" class="player-image">
+                        <img alt="${player.nome}" class="player-image">
                         <div class="player-list-info">
                             <div class="player-name">${player.nome}</div>
                             <div class="player-position">${player.posicao}</div>
@@ -974,6 +975,8 @@ function renderSellPlayers() {
                         <button class="return-button" data-player-id="${player.id}" data-player-position="${player.posicao}">Vender</button>
                     </div>
                 `;
+
+                setPlayerImage(playerItem.querySelector('.player-image'), player);
 
                 const returnButton = playerItem.querySelector('.return-button');
                 returnButton.addEventListener('click', () => {
