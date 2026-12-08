@@ -11,7 +11,7 @@ import { createStickerPayload, drawPackPlayers, VALID_CADERNETA_RARITIES } from 
 import { CADERNETA_FREE_PACK_TYPE, CADERNETA_GIFT_OFFERS_COLLECTION, CADERNETA_GIFT_REDIRECT_PARAM } from "./pack-offers.js";
 import { fetchUniqueSeasons, getPlayerSeasonData, hasPlayerDataForSeason } from "../admin/js/player-season-helper.js";
 import { compactSeason, getLatestSeason, getSeasonData, mergeUserSeasonData } from "../core/user-season.js";
-import { claimCompletedCadernetaTeamRewards, loadCadernetaTeamRewards } from "./team-rewards.js";
+import { claimCompletedCadernetaTeamRewards, subscribeCadernetaTeamRewards } from "./team-rewards.js";
 
 // App state
 let currentUser = null;
@@ -28,6 +28,7 @@ const DEFAULT_FACE_IMAGE = 'https://blogger.googleusercontent.com/img/b/R29vZ2xl
 let cadernetaPackPricing = {};
 let cadernetaRewards = {team: 0, album: 0};
 let cadernetaRewardsLoaded = false;
+let unsubscribeCadernetaRewards = null;
 let cadernetaRewardToastTimer = null;
 let pendingGiftRevealQueue = [];
 let isProcessingGiftQueue = false;
@@ -210,9 +211,19 @@ onAuthStateChanged(auth, async (user) => {
                 loadUserSeasonPredictionCount(),
                 loadDatabaseData()
             ]);
+            const rewardsSubscription = subscribeCadernetaTeamRewards(
+                db,
+                currentSeason,
+                rewards => {
+                    cadernetaRewards = rewards;
+                    cadernetaRewardsLoaded = true;
+                    renderClubTeamRewardBadge();
+                },
+                error => console.warn('A ligação em tempo real aos prémios da Caderneta falhou:', error)
+            );
+            unsubscribeCadernetaRewards = rewardsSubscription.unsubscribe;
             try {
-                cadernetaRewards = await loadCadernetaTeamRewards(db, currentSeason);
-                cadernetaRewardsLoaded = true;
+                await rewardsSubscription.ready;
             } catch (error) {
                 console.warn('Não foi possível carregar os prémios da Caderneta:', error);
                 cadernetaRewards = {team: 0, album: 0};
@@ -238,6 +249,7 @@ onAuthStateChanged(auth, async (user) => {
             hideLoader();
         }
     } else {
+        unsubscribeCadernetaRewards?.();
         window.location.href = "index.html";
     }
 });
@@ -1762,10 +1774,7 @@ function renderClubs() {
 }
 
 // Render album slots for current club
-function renderAlbumPage() {
-    stickerSlotsGrid.innerHTML = '';
-    document.getElementById('club-view-logo').src = selectedClub.imagem;
-    document.getElementById('club-view-name').textContent = selectedClub.nome;
+function renderClubTeamRewardBadge() {
     const teamRewardAmount = Number.isSafeInteger(cadernetaRewards.team) && cadernetaRewards.team > 0
         ? cadernetaRewards.team
         : 0;
@@ -1789,6 +1798,13 @@ function renderAlbumPage() {
                     : 'Sem prémio ativo por completar esta equipa nesta época.'
         );
     }
+}
+
+function renderAlbumPage() {
+    stickerSlotsGrid.innerHTML = '';
+    document.getElementById('club-view-logo').src = selectedClub.imagem;
+    document.getElementById('club-view-name').textContent = selectedClub.nome;
+    renderClubTeamRewardBadge();
 
     // Filter players for this club, sort by position (Guarda-redes -> Defesa -> Médio -> Avançado), and limit to 10
     const rawClubPlayers = eligiblePlayers.filter((player) => playerBelongsToClub(player, selectedClub.id));
