@@ -8,6 +8,7 @@ const PER_GAME_RAW_STATISTICS = new Set([
     'faltas sofridas',
     'intercecoes',
     'passes precisos',
+    'duelos ganhos',
     'defesas',
     'golos sofridos'
 ]);
