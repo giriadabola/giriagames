@@ -2,7 +2,7 @@ import { db, auth } from '../core/firebase.js';
 import { callFinance } from '../core/finance-client.js';
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
 import { doc, getDoc, collection, getDocs, query, orderBy, limit, setDoc, addDoc, where, serverTimestamp, updateDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
-import { initRivalSquadsView } from '../core/rival-squads-view.js';
+import { initRivalSquadsView } from '../core/rival-squads-view.js?v=1.0.1';
 import { getLatestSeason, getSeasonData, mergeUserSeasonData } from '../core/user-season.js';
 import { fetchOwnedPlayersForSeason } from '../core/player-season.js';
 import { readPlayerStatistic } from '../core/player-stats.js';
