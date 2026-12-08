@@ -11,6 +11,7 @@ import { createStickerPayload, drawPackPlayers, VALID_CADERNETA_RARITIES } from 
 import { CADERNETA_FREE_PACK_TYPE, CADERNETA_GIFT_OFFERS_COLLECTION, CADERNETA_GIFT_REDIRECT_PARAM } from "./pack-offers.js";
 import { fetchUniqueSeasons, getPlayerSeasonData, hasPlayerDataForSeason } from "../admin/js/player-season-helper.js";
 import { compactSeason, getLatestSeason, getSeasonData, mergeUserSeasonData } from "../core/user-season.js";
+import { claimCompletedCadernetaTeamRewards, loadCadernetaTeamRewards } from "./team-rewards.js";
 
 // App state
 let currentUser = null;
@@ -25,6 +26,9 @@ let userSeasonPredictedGames = 0;
 const REQUIRED_PREDICTED_GAMES_FOR_SHOP = 30;
 const DEFAULT_FACE_IMAGE = 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhTl6Ljabwgx-VXdZz8FcAoygQprujSsCoXc32Y_iU0FjYVPu1B6MffWwp8gcCVuV8TWn39FRk9OIe1nc-esubVJYmdLsTptAoR9GyqNuw4R5MBaeaoWXTc3JaqH2YVNtEmfReQqohvQKvHiI0XwE5na2ty2B9Bt4oELxYv2BaZ7R3UmeylpiVEiIbiLnCB/s320/soccer-ball-png.webp';
 let cadernetaPackPricing = {};
+let cadernetaRewards = {team: 0, album: 0};
+let cadernetaRewardsLoaded = false;
+let cadernetaRewardToastTimer = null;
 let pendingGiftRevealQueue = [];
 let isProcessingGiftQueue = false;
 
@@ -206,6 +210,14 @@ onAuthStateChanged(auth, async (user) => {
                 loadUserSeasonPredictionCount(),
                 loadDatabaseData()
             ]);
+            try {
+                cadernetaRewards = await loadCadernetaTeamRewards(db, currentSeason);
+                cadernetaRewardsLoaded = true;
+            } catch (error) {
+                console.warn('Não foi possível carregar os prémios da Caderneta:', error);
+                cadernetaRewards = {team: 0, album: 0};
+                cadernetaRewardsLoaded = false;
+            }
             checkUrlParametersForDirectNavigation();
             setupEventListeners();
             updateShopAvailability();
@@ -217,6 +229,9 @@ onAuthStateChanged(auth, async (user) => {
 
             hideLoader();
             void logUserAction(`Entrou em ${document.title}`);
+            void checkCompletedCadernetaTeamRewards()
+                .then(showTeamRewardNotice)
+                .catch(error => console.warn('Erro ao verificar prémios da Caderneta:', error));
         } catch (error) {
             console.error("Erro durante a inicialização:", error);
             alert("Erro ao carregar a caderneta. Por favor, recarregue a página.");
@@ -265,6 +280,57 @@ async function loadCadernetaPackPricing() {
     const cadernetaSettings = settingsSnap.exists() ? settingsSnap.data()?.caderneta : null;
     cadernetaPackPricing = buildNormalizedCadernetaPackPricing(cadernetaSettings?.packPricing || {});
     applyPackPricingToShop();
+}
+
+async function checkCompletedCadernetaTeamRewards(clubIds = null) {
+    const result = await claimCompletedCadernetaTeamRewards({
+        teamReward: cadernetaRewards.team,
+        albumReward: cadernetaRewards.album,
+        season: currentSeason,
+        clubs: clubsList,
+        eligiblePlayers,
+        stickers: userStickers,
+        playerBelongsToClub,
+        callFinance,
+        clubIds
+    });
+    result.failures.forEach(({clubId, album, error}) => {
+        const target = album ? 'Caderneta inteira' : `equipa ${clubId}`;
+        console.warn(`Não foi possível atribuir o prémio da Caderneta à ${target}:`, error);
+    });
+
+    if (result.awarded.length) {
+        userGcoins = result.awarded[result.awarded.length - 1].newBalance;
+        const topBalance = document.getElementById('top-user-gcoins-value');
+        if (topBalance) topBalance.textContent = userGcoins.toLocaleString('pt-PT');
+    }
+    return result.awarded;
+}
+
+function showTeamRewardNotice(rewards) {
+    if (!rewards?.length) return;
+    const toast = document.getElementById('caderneta-reward-toast');
+    if (!toast) return;
+
+    const total = rewards.reduce((sum, reward) => sum + reward.amount, 0);
+    const clubs = rewards.filter(reward => reward.clubName).map(reward => reward.clubName);
+    const completedAlbum = rewards.some(reward => reward.albumComplete === true);
+    const icon = document.createElement('i');
+    icon.className = 'fas fa-trophy';
+    icon.setAttribute('aria-hidden', 'true');
+    const message = document.createElement('span');
+    message.append(document.createTextNode('Prémio da Caderneta: recebeste '));
+    const amount = document.createElement('strong');
+    amount.textContent = `${total.toLocaleString('pt-PT')} gCoins`;
+    const completedItems = [];
+    if (clubs.length === 1) completedItems.push(`a equipa ${clubs[0]}`);
+    if (clubs.length > 1) completedItems.push(`as equipas ${clubs.join(', ')}`);
+    if (completedAlbum) completedItems.push('a Caderneta inteira');
+    message.append(amount, document.createTextNode(` por completares ${completedItems.join(' e ')}.`));
+    toast.replaceChildren(icon, message);
+    toast.classList.add('is-visible');
+    clearTimeout(cadernetaRewardToastTimer);
+    cadernetaRewardToastTimer = setTimeout(() => toast.classList.remove('is-visible'), 6500);
 }
 
 function shouldOpenGiftPacksFromRankings() {
@@ -1700,6 +1766,29 @@ function renderAlbumPage() {
     stickerSlotsGrid.innerHTML = '';
     document.getElementById('club-view-logo').src = selectedClub.imagem;
     document.getElementById('club-view-name').textContent = selectedClub.nome;
+    const teamRewardAmount = Number.isSafeInteger(cadernetaRewards.team) && cadernetaRewards.team > 0
+        ? cadernetaRewards.team
+        : 0;
+    const teamRewardElement = document.getElementById('club-view-reward-amount');
+    if (teamRewardElement) {
+        teamRewardElement.textContent = !cadernetaRewardsLoaded
+            ? 'Prémio indisponível'
+            : teamRewardAmount > 0
+                ? `Prémio: ${teamRewardAmount.toLocaleString('pt-PT')} gCoins`
+                : 'Sem prémio';
+        teamRewardElement.parentElement?.classList.toggle(
+            'is-unavailable',
+            !cadernetaRewardsLoaded || teamRewardAmount === 0
+        );
+        teamRewardElement.parentElement?.setAttribute(
+            'aria-label',
+            !cadernetaRewardsLoaded
+                ? 'Não foi possível carregar o prémio desta equipa.'
+                : teamRewardAmount > 0
+                    ? `Prémio de ${teamRewardAmount.toLocaleString('pt-PT')} gCoins por completar esta equipa, uma vez por época.`
+                    : 'Sem prémio ativo por completar esta equipa nesta época.'
+        );
+    }
 
     // Filter players for this club, sort by position (Guarda-redes -> Defesa -> Médio -> Avançado), and limit to 10
     const rawClubPlayers = eligiblePlayers.filter((player) => playerBelongsToClub(player, selectedClub.id));
@@ -2043,6 +2132,7 @@ function renderInventory() {
 
 // Handle pasting a sticker to its designated slot
 async function pasteSticker(playerId, slotEl) {
+    let awardedTeamRewards = [];
     showLoader();
     try {
         // Find the sticker document inside inventory (Nacaderneta !== true)
@@ -2066,6 +2156,10 @@ async function pasteSticker(playerId, slotEl) {
         renderAlbumPage();
         renderInventory();
         renderContinentStats();
+
+        const player = eligiblePlayers.find(entry => entry.id === playerId);
+        const club = getPlayerClub(player);
+        if (club) awardedTeamRewards = await checkCompletedCadernetaTeamRewards([club.id]);
         
         // Colagem effect
         const visualCard = slotEl.querySelector('.cromo-card');
@@ -2081,6 +2175,7 @@ async function pasteSticker(playerId, slotEl) {
         alert("Erro ao colar cromo. Tente novamente.");
     }
     hideLoader();
+    showTeamRewardNotice(awardedTeamRewards);
 }
 
 // Purchase and roll a pack
