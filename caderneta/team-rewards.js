@@ -1,4 +1,4 @@
-import {doc, getDoc} from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+import {doc, onSnapshot} from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 
 const REWARDS_DOCUMENT = 'caderneta-team-rewards';
 
@@ -13,8 +13,7 @@ function commonLegacyTeamAmount(teamRewards) {
     return values[0];
 }
 
-export async function loadCadernetaTeamRewards(db, season) {
-    const snapshot = await getDoc(doc(db, 'paineis', REWARDS_DOCUMENT));
+function readCadernetaTeamRewards(snapshot, season) {
     if (!snapshot.exists()) return {team: 0, album: 0};
 
     const data = snapshot.data();
@@ -27,6 +26,38 @@ export async function loadCadernetaTeamRewards(db, season) {
             : commonLegacyTeamAmount(data?.rewards?.[key]),
         album: Number.isSafeInteger(album) && album > 0 ? album : 0
     };
+}
+
+export function subscribeCadernetaTeamRewards(db, season, onUpdate, onError = () => {}) {
+    let initialSnapshotReceived = false;
+    let resolveReady;
+    let rejectReady;
+    const ready = new Promise((resolve, reject) => {
+        resolveReady = resolve;
+        rejectReady = reject;
+    });
+
+    const unsubscribe = onSnapshot(
+        doc(db, 'paineis', REWARDS_DOCUMENT),
+        snapshot => {
+            const rewards = readCadernetaTeamRewards(snapshot, season);
+            onUpdate(rewards);
+            if (!initialSnapshotReceived) {
+                initialSnapshotReceived = true;
+                resolveReady(rewards);
+            }
+        },
+        error => {
+            if (!initialSnapshotReceived) {
+                initialSnapshotReceived = true;
+                rejectReady(error);
+                return;
+            }
+            onError(error);
+        }
+    );
+
+    return {ready, unsubscribe};
 }
 
 export async function claimCompletedCadernetaTeamRewards({
