@@ -2,6 +2,16 @@ const DERIVED_PERCENTAGE_SOURCES = {
     'percentagem de defesas': ['defesas por jogo']
 };
 
+const PER_GAME_RAW_STATISTICS = new Set([
+    'cortes',
+    'faltas',
+    'faltas sofridas',
+    'intercecoes',
+    'passes precisos',
+    'defesas',
+    'golos sofridos'
+]);
+
 function normalizeLabel(value) {
     return String(value || '')
         .toLocaleLowerCase('pt-PT')
@@ -36,7 +46,12 @@ function findLineIndex(lines, label) {
     const normalizedTarget = normalizeLabel(label);
     const exactIndex = lines.findIndex(line => normalizeLabel(line) === normalizedTarget);
     if (exactIndex !== -1) return exactIndex;
-    return lines.findIndex(line => normalizeLabel(line).startsWith(normalizedTarget));
+    return lines.findIndex(line => {
+        const normalizedLine = normalizeLabel(line);
+        if (!normalizedLine.startsWith(normalizedTarget)) return false;
+        const suffix = normalizedLine.slice(normalizedTarget.length);
+        return /^[\s:：]+(?:[-+]?\d|$)/.test(suffix);
+    });
 }
 
 function readValueFromLine(lines, lineIndex, line) {
@@ -53,12 +68,9 @@ function valueHasPercentSuffix(lines, lineIndex, line) {
     return Boolean(numberMatch && /^\s*%/.test(valueText.slice(numberMatch.index + numberMatch[0].length)));
 }
 
-function readExplicitStatistic(lines, statisticName, exactOnly = false) {
+function readExplicitStatistic(lines, statisticName) {
     const normalizedTarget = normalizeLabel(statisticName);
-    let lineIndex = lines.findIndex(line => normalizeLabel(line) === normalizedTarget);
-    if (lineIndex === -1 && !exactOnly) {
-        lineIndex = lines.findIndex(line => normalizeLabel(line).startsWith(normalizedTarget));
-    }
+    const lineIndex = findLineIndex(lines, statisticName);
     if (lineIndex === -1) return null;
 
     const line = lines[lineIndex];
@@ -82,19 +94,36 @@ function readExplicitStatistic(lines, statisticName, exactOnly = false) {
 function readGamesPlayed(lines) {
     const labels = ['Jogos realizados', 'Presenças', 'Appearances', 'Games played', 'Matches played'];
     for (const label of labels) {
-        const statistic = readExplicitStatistic(lines, label, true);
+        const statistic = readExplicitStatistic(lines, label);
         if (statistic?.value > 0) return statistic;
     }
     return null;
 }
 
 function readDerivedPerGameAverage(lines, statisticName) {
-    const baseLabel = String(statisticName).replace(/\s+por\s+jogo\s*$/i, '').trim();
-    if (normalizeLabel(baseLabel) === normalizeLabel(statisticName)) return null;
+    const normalizedName = normalizeLabel(statisticName);
+    const hasPerGameSuffix = /\s+por\s+jogo\s*$/i.test(String(statisticName));
+    const isRawPerGameStatistic = PER_GAME_RAW_STATISTICS.has(normalizedName);
+    if (!hasPerGameSuffix && !isRawPerGameStatistic) return null;
 
-    // Exigir o rótulo exacto evita confundir, por exemplo, "Faltas" com "Faltas sofridas".
-    const total = readExplicitStatistic(lines, baseLabel, true);
+    const baseLabel = hasPerGameSuffix
+        ? String(statisticName).replace(/\s+por\s+jogo\s*$/i, '').trim()
+        : String(statisticName).trim();
+
+    // Se o campo activo for um total conhecido, preferir uma média explícita do Sofascore.
+    if (isRawPerGameStatistic) {
+        const explicitAverage = readExplicitStatistic(lines, `${baseLabel} por jogo`);
+        if (explicitAverage) return explicitAverage;
+    }
+
+    // O limite do rótulo evita confundir, por exemplo, "Faltas" com "Faltas sofridas".
+    const total = readExplicitStatistic(lines, baseLabel);
     const gamesPlayed = readGamesPlayed(lines);
+
+    // Defesas por jogo pode existir mesmo quando o total de defesas não é publicado.
+    if (!total && normalizedName === 'defesas') {
+        return readExplicitStatistic(lines, 'Defesas por jogo');
+    }
     if (!total || !gamesPlayed || gamesPlayed.value <= 0) return null;
 
     const value = total.value / gamesPlayed.value;
@@ -147,6 +176,14 @@ export function readPlayerStatistic(statsText, statisticName) {
     const lines = getStatLines(statsText);
     if (!lines.length || !statisticName) {
         return { value: 0, display: '-', found: false };
+    }
+
+    const normalizedName = normalizeLabel(statisticName);
+    const isRawPerGameStatistic = PER_GAME_RAW_STATISTICS.has(normalizedName);
+    if (isRawPerGameStatistic) {
+        const perGameValue = readDerivedPerGameAverage(lines, statisticName);
+        // Estes campos representam médias por jogo no GiriaGames; não devolver os totais brutos.
+        return perGameValue || { value: 0, display: '-', found: false };
     }
 
     const explicitValue = readExplicitStatistic(lines, statisticName);
