@@ -62,7 +62,7 @@ function buildBankFunctions({admin, db, getLatestSeason, compactSeason}) {
             }
             writeWallet(tx, userRef, season, 'gcoins', balance - payment);
             writeBank(tx, bankRef, season, bank.valor + payment);
-            movement(tx, {userId: request.auth.uid, currency: 'gcoins', valorreal: -payment, tipo: 'Pagamento Dívida', estado: 'Pago', temporada: compactSeason(season), allocations, operationId: request.data.operationId, saldoAnterior: balance, saldoPosterior: balance - payment});
+            movement(tx, {userId: request.auth.uid, currency: 'gcoins', valorreal: -payment, tipo: 'Pagamento Dívida', estado: 'Pago', temporada: compactSeason(season), descricao: 'Pagamento de empréstimo', allocations, operationId: request.data.operationId, saldoAnterior: balance, saldoPosterior: balance - payment});
             movement(tx, {tipo: 'Banca', currency: 'gcoins', preco: payment, temporada: compactSeason(season), origem_userId: request.auth.uid, descricao: 'Pagamento de dívida', operationId: request.data.operationId});
             return {success: true, debt: total - payment, newBalance: balance - payment};
         });
