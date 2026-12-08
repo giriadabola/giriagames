@@ -1718,17 +1718,41 @@ function parseAndFillForm() {
             selectedPaisId = foundCountry.id;
             countryFound = true;
         }
-    } else {
-        lines.forEach(line => {
-            if (!countryFound) {
-                const foundCountry = findCountryByName(line);
-                if (foundCountry) {
-                    paisInput.value = foundCountry.nome;
-                    selectedPaisId = foundCountry.id;
-                    countryFound = true;
-                }
-            }
+    }
+
+    // Se a extensão não conseguir formar a linha explícita, procurar apenas junto à data de nascimento.
+    // Isto evita confundir a nacionalidade com o país da liga no breadcrumb do Sofascore.
+    if (!countryFound) {
+        const birthDatePattern = /\b(?:\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{1,2}\s+de\s+[\p{L}]+\s+de\s+\d{4}|\d{1,2}\s+[\p{L}]+\s+\d{4}|[\p{L}]+\s+\d{1,2},?\s+\d{4})\b/iu;
+        const birthDateLineIndex = lines.findIndex((line, index) => {
+            if (!birthDatePattern.test(line)) return false;
+            const context = `${lines[index - 1] || ''} ${line}`;
+            return !/(?:data da suspens[aã]o|data de regresso|suspension date|return date)/i.test(context)
+                && !/(?:tem|is)\s+\d+\s+(?:anos|years?\s+old)\b/i.test(line);
         });
+
+        if (birthDateLineIndex >= 0) {
+            const birthDateLine = lines[birthDateLineIndex];
+            const birthDateMatch = birthDatePattern.exec(birthDateLine);
+            const nearbyCandidates = [
+                birthDateMatch ? birthDateLine.slice(0, birthDateMatch.index) : '',
+                lines[birthDateLineIndex - 1] || '',
+                lines[birthDateLineIndex - 2] || ''
+            ];
+
+            for (const candidate of nearbyCandidates) {
+                const cleanedCandidate = candidate
+                    .replace(/^(?:Image|Country|Nationality|Nacionalidade)\s*[:：]?\s*/i, '')
+                    .replace(/[|·•,;]+$/g, '')
+                    .trim();
+                const foundCountry = findCountryByName(cleanedCandidate);
+                if (!foundCountry) continue;
+                paisInput.value = foundCountry.nome;
+                selectedPaisId = foundCountry.id;
+                countryFound = true;
+                break;
+            }
+        }
     }
 
     if (extractedClubCandidate) {
@@ -2001,7 +2025,8 @@ async function displayFirebaseData(selectedPosition) {
 
 
 document.addEventListener('DOMContentLoaded', async () => {
-    
+    document.documentElement.dataset.giriaCountryLookupStatus = 'loading';
+
     try {
         const [countriesSnap, clubsSnap, usersSnap, minigamesSnap] = await Promise.all([
             getDocs(collection(db, 'paises')),
@@ -2012,6 +2037,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         allCountries = countriesSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
         allClubs = clubsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        document.documentElement.dataset.giriaCountryLookupStatus = 'ready';
 
         const minigamesContainer = document.getElementById('minigames-container');
         if (minigamesContainer) {
@@ -2063,6 +2089,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             compradorJogadorSelect.appendChild(option);
         });
     } catch (error) {
+        document.documentElement.dataset.giriaCountryLookupStatus = 'error';
         console.error('Erro ao buscar dados iniciais:', error);
     }
 
