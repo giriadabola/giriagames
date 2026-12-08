@@ -1653,6 +1653,26 @@ function parseAndFillForm() {
     let clubFound = false;
 
     const lines = text.split('\n').map(line => line.trim()).filter(line => line);
+    const countryDiagnostics = {
+        lookupStatus: document.documentElement.dataset.giriaCountryLookupStatus || 'sem estado',
+        countriesLoaded: allCountries.length,
+        explicitNationality: '',
+        attempts: [],
+        selected: null
+    };
+    const getCountrySuggestions = candidate => {
+        const normalized = normalizeCountryName(candidate);
+        const alias = countryEnglishAliases[normalized];
+        const searchTerms = [normalized, alias ? normalizeCountryName(alias) : ''].filter(Boolean);
+        if (!searchTerms.length) return [];
+
+        return allCountries.filter(country => {
+            const names = [country.nome, country.nome_en, country.name, country.pais, country.country]
+                .filter(name => typeof name === 'string')
+                .map(normalizeCountryName);
+            return names.some(name => searchTerms.some(term => name && (name.includes(term) || term.includes(name))));
+        }).slice(0, 3).map(country => ({ id: country.id, nome: country.nome || '', nome_en: country.nome_en || '' }));
+    };
     
     if (lines.length > 0) {
         nomeInput.value = cleanPastedPlayerName(lines[0]);
@@ -1712,11 +1732,19 @@ function parseAndFillForm() {
     const explicitNationalityLine = lines.find(line => /^(?:Nacionalidade|Nationality)\s*[:：]/i.test(line));
     if (explicitNationalityLine) {
         const explicitNationality = explicitNationalityLine.replace(/^(?:Nacionalidade|Nationality)\s*[:：]\s*/i, '').trim();
+        countryDiagnostics.explicitNationality = explicitNationality;
         const foundCountry = findCountryByName(explicitNationality);
+        countryDiagnostics.attempts.push({
+            origem: 'linha explícita',
+            candidato: explicitNationality,
+            encontrado: foundCountry?.nome || '',
+            sugestões: foundCountry ? [] : getCountrySuggestions(explicitNationality)
+        });
         if (foundCountry) {
             paisInput.value = foundCountry.nome;
             selectedPaisId = foundCountry.id;
             countryFound = true;
+            countryDiagnostics.selected = { id: foundCountry.id, nome: foundCountry.nome, origem: 'linha explícita' };
         }
     }
 
@@ -1746,10 +1774,17 @@ function parseAndFillForm() {
                     .replace(/[|·•,;]+$/g, '')
                     .trim();
                 const foundCountry = findCountryByName(cleanedCandidate);
+                countryDiagnostics.attempts.push({
+                    origem: 'junto à data',
+                    candidato: cleanedCandidate,
+                    encontrado: foundCountry?.nome || '',
+                    sugestões: foundCountry ? [] : getCountrySuggestions(cleanedCandidate)
+                });
                 if (!foundCountry) continue;
                 paisInput.value = foundCountry.nome;
                 selectedPaisId = foundCountry.id;
                 countryFound = true;
+                countryDiagnostics.selected = { id: foundCountry.id, nome: foundCountry.nome, origem: 'junto à data' };
                 break;
             }
         }
@@ -1789,6 +1824,9 @@ function parseAndFillForm() {
     if (!positionFound) missingFields.push("Posição do Jogador");
     if (!dateFound) missingFields.push("Data Nascimento");
     if (!heightFound) missingFields.push("Altura");
+
+    document.documentElement.dataset.giriaLastImportDiagnostics = JSON.stringify(countryDiagnostics);
+    console.info('[GiriaGames Importer] Diagnóstico do país:', countryDiagnostics);
 
     if (missingFields.length > 0) {
         alert("Não foi possível preencher os seguintes campos a partir do texto:\n\n- " + missingFields.join("\n- "));
