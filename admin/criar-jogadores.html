@@ -1657,6 +1657,8 @@ function parseAndFillForm() {
         lookupStatus: document.documentElement.dataset.giriaCountryLookupStatus || 'sem estado',
         countriesLoaded: allCountries.length,
         explicitNationality: '',
+        birthDateLine: '',
+        ignoredDates: [],
         attempts: [],
         selected: null
     };
@@ -1755,8 +1757,14 @@ function parseAndFillForm() {
         const birthDateLineIndex = lines.findIndex((line, index) => {
             if (!birthDatePattern.test(line)) return false;
             const context = `${lines[index - 1] || ''} ${line}`;
-            return !/(?:data da suspens[aã]o|data de regresso|suspension date|return date)/i.test(context)
-                && !/(?:tem|is)\s+\d+\s+(?:anos|years?\s+old)\b/i.test(line);
+            if (/(?:data da suspens[aã]o|data de regresso|suspension date|return date|contrato\s+at[eé]|contract\s+until)/i.test(context)) {
+                countryDiagnostics.ignoredDates.push({ data: line, rótulo: lines[index - 1] || '' });
+                return false;
+            }
+            const isAgeDescription = /(?:tem|is)\s+\d+\s+(?:anos|years?\s+old)\b/i.test(line);
+            if (isAgeDescription) return false;
+            countryDiagnostics.birthDateLine = line;
+            return true;
         });
 
         if (birthDateLineIndex >= 0) {
