@@ -8,13 +8,15 @@ const PER_GAME_RAW_STATISTICS = new Set([
     'faltas sofridas',
     'intercecoes',
     'passes precisos',
+    'bolas longas precisas',
     'duelos ganhos',
     'defesas',
     'golos sofridos'
 ]);
 
 const LEGACY_PER_GAME_STATISTIC_ALIASES = {
-    'duelos ganhos': ['Total de duelos ganhos']
+    'duelos ganhos': ['Total de duelos ganhos'],
+    'bolas longas precisas': ['Bolas longas (precisas)']
 };
 
 function normalizeLabel(value) {
