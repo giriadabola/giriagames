@@ -34,6 +34,8 @@ function getStatLines(statsText) {
 
 function findLineIndex(lines, label) {
     const normalizedTarget = normalizeLabel(label);
+    const exactIndex = lines.findIndex(line => normalizeLabel(line) === normalizedTarget);
+    if (exactIndex !== -1) return exactIndex;
     return lines.findIndex(line => normalizeLabel(line).startsWith(normalizedTarget));
 }
 
@@ -44,22 +46,63 @@ function readValueFromLine(lines, lineIndex, line) {
     return parseNumber(lines[lineIndex + 1]);
 }
 
-function readExplicitStatistic(lines, statisticName) {
+function valueHasPercentSuffix(lines, lineIndex, line) {
+    const sameLineValueStart = String(line).search(/[-+]?\d/);
+    const valueText = sameLineValueStart >= 0 ? String(line).slice(sameLineValueStart) : (lines[lineIndex + 1] || '');
+    const numberMatch = valueText.match(/[-+]?\d+(?:[.,]\d+)?/);
+    return Boolean(numberMatch && /^\s*%/.test(valueText.slice(numberMatch.index + numberMatch[0].length)));
+}
+
+function readExplicitStatistic(lines, statisticName, exactOnly = false) {
     const normalizedTarget = normalizeLabel(statisticName);
-    const lineIndex = lines.findIndex(line => normalizeLabel(line).startsWith(normalizedTarget));
+    let lineIndex = lines.findIndex(line => normalizeLabel(line) === normalizedTarget);
+    if (lineIndex === -1 && !exactOnly) {
+        lineIndex = lines.findIndex(line => normalizeLabel(line).startsWith(normalizedTarget));
+    }
     if (lineIndex === -1) return null;
 
     const line = lines[lineIndex];
     const value = readValueFromLine(lines, lineIndex, line);
     if (value === null) return null;
 
-    const isPercentage = normalizedTarget.startsWith('percentagem') || normalizedTarget.startsWith('%');
+    const isPercentage = normalizedTarget.startsWith('percentagem')
+        || normalizedTarget.startsWith('%')
+        || normalizedTarget.includes('(%)')
+        || normalizedTarget.endsWith('%')
+        || valueHasPercentSuffix(lines, lineIndex, line);
     const normalizedValue = isPercentage && value > 1 ? value / 100 : value;
 
     return {
         value: normalizedValue,
         display: isPercentage ? formatPercentage(normalizedValue) : String(value),
         found: true
+    };
+}
+
+function readGamesPlayed(lines) {
+    const labels = ['Jogos realizados', 'Presenças', 'Appearances', 'Games played', 'Matches played'];
+    for (const label of labels) {
+        const statistic = readExplicitStatistic(lines, label, true);
+        if (statistic?.value > 0) return statistic;
+    }
+    return null;
+}
+
+function readDerivedPerGameAverage(lines, statisticName) {
+    const baseLabel = String(statisticName).replace(/\s+por\s+jogo\s*$/i, '').trim();
+    if (normalizeLabel(baseLabel) === normalizeLabel(statisticName)) return null;
+
+    // Exigir o rótulo exacto evita confundir, por exemplo, "Faltas" com "Faltas sofridas".
+    const total = readExplicitStatistic(lines, baseLabel, true);
+    const gamesPlayed = readGamesPlayed(lines);
+    if (!total || !gamesPlayed || gamesPlayed.value <= 0) return null;
+
+    const value = total.value / gamesPlayed.value;
+    return {
+        value,
+        display: value.toFixed(2),
+        found: true,
+        source: `${baseLabel} / Jogos realizados`
     };
 }
 
@@ -93,8 +136,9 @@ function readDerivedPercentage(lines, statisticName) {
 /**
  * Reads one player statistic from the SofaScore text format.
  *
- * Example:
+ * Examples:
  *   Defesas por jogo 2.1 (66%)
+ *   Golos 11 + Jogos realizados 29 => Golos por jogo 0.38
  *
  * Asking for "Percentagem de defesas" returns 0.66, while asking for
  * "Defesas por jogo" returns 2.1.
@@ -108,7 +152,9 @@ export function readPlayerStatistic(statsText, statisticName) {
     const explicitValue = readExplicitStatistic(lines, statisticName);
     if (explicitValue) return explicitValue;
 
-    return readDerivedPercentage(lines, statisticName) || {
+    return readDerivedPercentage(lines, statisticName)
+        || readDerivedPerGameAverage(lines, statisticName)
+        || {
         value: 0,
         display: '-',
         found: false
