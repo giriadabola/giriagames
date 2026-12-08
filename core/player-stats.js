@@ -13,6 +13,10 @@ const PER_GAME_RAW_STATISTICS = new Set([
     'golos sofridos'
 ]);
 
+const LEGACY_PER_GAME_STATISTIC_ALIASES = {
+    'duelos ganhos': ['Total de duelos ganhos']
+};
+
 function normalizeLabel(value) {
     return String(value || '')
         .toLocaleLowerCase('pt-PT')
@@ -55,11 +59,13 @@ function findLineIndex(lines, label) {
     });
 }
 
-function readValueFromLine(lines, lineIndex, line) {
-    const valueOnSameLine = parseNumber(String(line).slice(String(line).search(/[-+]?\d/)));
-    if (valueOnSameLine !== null) return valueOnSameLine;
+function getValueTextFromLine(lines, lineIndex, line) {
+    const sameLineValueStart = String(line).search(/[-+]?\d/);
+    return sameLineValueStart >= 0 ? String(line).slice(sameLineValueStart) : (lines[lineIndex + 1] || '');
+}
 
-    return parseNumber(lines[lineIndex + 1]);
+function readValueFromLine(lines, lineIndex, line) {
+    return parseNumber(getValueTextFromLine(lines, lineIndex, line));
 }
 
 function valueHasPercentSuffix(lines, lineIndex, line) {
@@ -75,7 +81,8 @@ function readExplicitStatistic(lines, statisticName) {
     if (lineIndex === -1) return null;
 
     const line = lines[lineIndex];
-    const value = readValueFromLine(lines, lineIndex, line);
+    const valueText = getValueTextFromLine(lines, lineIndex, line);
+    const value = parseNumber(valueText);
     if (value === null) return null;
 
     const isPercentage = normalizedTarget.startsWith('percentagem')
@@ -88,8 +95,23 @@ function readExplicitStatistic(lines, statisticName) {
     return {
         value: normalizedValue,
         display: isPercentage ? formatPercentage(normalizedValue) : String(value),
-        found: true
+        found: true,
+        lineIndex,
+        hasDecimal: /^\s*[-+]?\d+[.,]\d+/.test(valueText),
+        hasParentheticalPercentage: /\(\s*[-+]?\d+(?:[.,]\d+)?\s*%\s*\)/.test(valueText)
     };
+}
+
+function isInLegacyPerGameSection(lines, lineIndex) {
+    const perGameSection = /^(?:outros|other)\s*\((?:por jogo|per game)\)$/i;
+    const sectionHeading = /^(?:ataque|attack|passe|pass|defesa|defense|outros(?:\s*\([^)]*\))?|other(?:\s*\([^)]*\))?|cartoes|cards|corrida|running|desempenho de corrida(?:\s*\([^)]*\))?)$/i;
+
+    for (let index = lineIndex - 1; index >= 0; index -= 1) {
+        const heading = normalizeLabel(lines[index]);
+        if (perGameSection.test(heading)) return true;
+        if (sectionHeading.test(heading)) return false;
+    }
+    return false;
 }
 
 function readGamesPlayed(lines) {
@@ -115,11 +137,26 @@ function readDerivedPerGameAverage(lines, statisticName) {
     if (isRawPerGameStatistic) {
         const explicitAverage = readExplicitStatistic(lines, `${baseLabel} por jogo`);
         if (explicitAverage) return explicitAverage;
+
+        for (const legacyLabel of LEGACY_PER_GAME_STATISTIC_ALIASES[normalizedName] || []) {
+            const legacyAverage = readExplicitStatistic(lines, legacyLabel);
+            if (legacyAverage) return legacyAverage;
+        }
     }
 
     // O limite do rótulo evita confundir, por exemplo, "Faltas" com "Faltas sofridas".
     const total = readExplicitStatistic(lines, baseLabel);
     const gamesPlayed = readGamesPlayed(lines);
+
+    // O formato antigo publicava algumas médias sem escrever "por jogo" no rótulo.
+    // Decimais com percentagem associada ou dentro da secção de médias já estão normalizados.
+    if (isRawPerGameStatistic && total && (
+        total.hasDecimal
+        || total.hasParentheticalPercentage
+        || isInLegacyPerGameSection(lines, total.lineIndex)
+    )) {
+        return total;
+    }
 
     // Defesas por jogo pode existir mesmo quando o total de defesas não é publicado.
     if (!total && normalizedName === 'defesas') {
@@ -127,7 +164,7 @@ function readDerivedPerGameAverage(lines, statisticName) {
     }
     if (!total || !gamesPlayed || gamesPlayed.value <= 0) return null;
 
-    const value = total.value / gamesPlayed.value;
+    const value = Number((total.value / gamesPlayed.value).toFixed(1));
     return {
         value,
         display: value.toFixed(2),
