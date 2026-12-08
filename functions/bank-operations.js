@@ -94,6 +94,46 @@ function buildBankFunctions({admin, db, getLatestSeason, compactSeason}) {
         });
     });
 
+    const grantBonus = callable(async request => {
+        const bonus = amount(request.data?.amount);
+        if (!Number.isSafeInteger(bonus)) throw new HttpsError('invalid-argument', 'O bónus tem de ser um número inteiro de gCoins.');
+        const uid = id(request.data?.userId);
+        const description = request.data?.description;
+        if (typeof description !== 'string' || !description.trim() || description.trim().length > 500) {
+            throw new HttpsError('invalid-argument', 'Indica um motivo com até 500 caracteres.');
+        }
+        const reason = description.trim();
+        const season = await getLatestSeason();
+        return runOperation(request, 'grantBonus', async tx => {
+            const userRef = db.doc(`users/${uid}`);
+            const [caller, userSnap, bankSnap] = await tx.getAll(db.doc(`users/${request.auth.uid}`), userRef, bankRef);
+            if (!['ruler', 'estafeta'].includes(caller.data()?.estatuto)) throw new HttpsError('permission-denied', 'Apenas a administração pode atribuir bónus.');
+            const user = requireAccepted(userSnap);
+            const bank = bankData(bankSnap.data(), season);
+
+            const balance = readWallet(user, season, 'gcoins');
+            const newBalance = balance + bonus;
+            if (!Number.isSafeInteger(newBalance)) throw new HttpsError('failed-precondition', 'O novo saldo do utilizador excede o limite permitido.');
+            const newBankBalance = bank.valor - bonus;
+            writeWallet(tx, userRef, season, 'gcoins', newBalance);
+            writeBank(tx, bankRef, season, newBankBalance);
+
+            // O débito da Banca e o crédito do utilizador são registados na mesma transacção.
+            movement(tx, {
+                tipo: 'Banca', currency: 'gcoins', preco: -bonus, temporada: compactSeason(season),
+                para_userId: uid, descricao: `Bónus da Banca: ${reason}`, requestedBy: request.auth.uid,
+                operationId: request.data.operationId,
+            });
+            const movementId = movement(tx, {
+                userId: uid, currency: 'gcoins', valorreal: bonus, tipo: 'Bónus da Banca',
+                temporada: compactSeason(season), de: 'Banca', descricao: reason, estado: 'Bónus da Banca',
+                requestedBy: request.auth.uid, saldoAnterior: balance, saldoPosterior: newBalance,
+                operationId: request.data.operationId,
+            });
+            return {success: true, movementId, newBalance, bankBalance: newBankBalance};
+        });
+    });
+
     const adjustBank = callable(async request => {
         const value = request.data?.amount;
         if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) throw new HttpsError('invalid-argument', 'Ajuste inválido.');
@@ -107,7 +147,7 @@ function buildBankFunctions({admin, db, getLatestSeason, compactSeason}) {
             return {success: true, balance: bank.valor + value};
         });
     });
-    return {convertCoins, payDebt, grantLoan, adjustBank};
+    return {convertCoins, payDebt, grantLoan, grantBonus, adjustBank};
 }
 
 module.exports = {buildBankFunctions};
