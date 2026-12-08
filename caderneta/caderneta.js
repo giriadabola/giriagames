@@ -11,7 +11,7 @@ import { createStickerPayload, drawPackPlayers, VALID_CADERNETA_RARITIES } from 
 import { CADERNETA_FREE_PACK_TYPE, CADERNETA_GIFT_OFFERS_COLLECTION, CADERNETA_GIFT_REDIRECT_PARAM } from "./pack-offers.js";
 import { fetchUniqueSeasons, getPlayerSeasonData, hasPlayerDataForSeason } from "../admin/js/player-season-helper.js";
 import { compactSeason, getLatestSeason, getSeasonData, mergeUserSeasonData } from "../core/user-season.js";
-import { claimCompletedCadernetaTeamRewards, subscribeCadernetaTeamRewards } from "./team-rewards.js";
+import { claimCompletedCadernetaTeamRewards } from "./team-rewards.js";
 
 // App state
 let currentUser = null;
@@ -29,6 +29,7 @@ let cadernetaPackPricing = {};
 let cadernetaRewards = {team: 0, album: 0};
 let cadernetaRewardsLoaded = false;
 let unsubscribeCadernetaRewards = null;
+const pendingStickerPasteIds = new Set();
 let cadernetaRewardToastTimer = null;
 let pendingGiftRevealQueue = [];
 let isProcessingGiftQueue = false;
@@ -211,19 +212,25 @@ onAuthStateChanged(auth, async (user) => {
                 loadUserSeasonPredictionCount(),
                 loadDatabaseData()
             ]);
-            const rewardsSubscription = subscribeCadernetaTeamRewards(
-                db,
-                currentSeason,
-                rewards => {
-                    cadernetaRewards = rewards;
-                    cadernetaRewardsLoaded = true;
-                    renderClubTeamRewardBadge();
-                },
-                error => console.warn('A ligação em tempo real aos prémios da Caderneta falhou:', error)
-            );
-            unsubscribeCadernetaRewards = rewardsSubscription.unsubscribe;
             try {
-                await rewardsSubscription.ready;
+                const rewardsModule = await import('./team-rewards.js');
+                if (typeof rewardsModule.subscribeCadernetaTeamRewards === 'function') {
+                    const rewardsSubscription = rewardsModule.subscribeCadernetaTeamRewards(
+                        db,
+                        currentSeason,
+                        rewards => {
+                            cadernetaRewards = rewards;
+                            cadernetaRewardsLoaded = true;
+                            renderClubTeamRewardBadge();
+                        },
+                        error => console.warn('A ligação em tempo real aos prémios da Caderneta falhou:', error)
+                    );
+                    unsubscribeCadernetaRewards = rewardsSubscription.unsubscribe;
+                    await rewardsSubscription.ready;
+                } else {
+                    cadernetaRewards = await rewardsModule.loadCadernetaTeamRewards(db, currentSeason);
+                    cadernetaRewardsLoaded = true;
+                }
             } catch (error) {
                 console.warn('Não foi possível carregar os prémios da Caderneta:', error);
                 cadernetaRewards = {team: 0, album: 0};
@@ -1829,7 +1836,11 @@ function renderAlbumPage() {
             slotEl.dataset.playerId = player.id;
 
             // Check if user has pasted this sticker
-            const sticker = userStickers.find(s => s.idplayer === player.id && s.Nacaderneta === true);
+            const sticker = userStickers.find(s =>
+                s.idplayer === player.id &&
+                s.Nacaderneta === true &&
+                normalizeSeasonValue(s.temporada || s.temporadaKey || '') === currentSeason
+            );
 
             if (sticker) {
                 pastedCount++;
@@ -1840,10 +1851,22 @@ function renderAlbumPage() {
                     <div class="slot-silhouette"><i class="fas fa-user-ninja"></i></div>
                     <div class="slot-name">${player.nome}</div>
                 `;
+                slotEl.classList.add('is-pasteable');
+                slotEl.tabIndex = 0;
+                slotEl.setAttribute('role', 'button');
+                slotEl.setAttribute('aria-label', `Colar o cromo de ${player.nome} nesta posição`);
+                slotEl.addEventListener('click', () => pasteAvailableStickerToSlot(player.id, slotEl));
+                slotEl.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        slotEl.click();
+                    }
+                });
 
-                // Drag & Drop event listeners
+                // O arrasto continua disponível no computador; o clique também funciona por toque.
                 slotEl.addEventListener('dragover', (e) => {
                     e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
                     slotEl.classList.add('drag-over');
                 });
                 slotEl.addEventListener('dragleave', () => {
@@ -1853,10 +1876,11 @@ function renderAlbumPage() {
                     e.preventDefault();
                     slotEl.classList.remove('drag-over');
                     const playerId = e.dataTransfer.getData('text/plain');
+                    const stickerId = e.dataTransfer.getData('application/x-giria-sticker-id');
                     if (playerId === player.id) {
-                        await pasteSticker(playerId, slotEl);
+                        await pasteSticker(playerId, slotEl, stickerId || null);
                     } else {
-                        alert("Este cromo pertence a outro lugar!");
+                        alert('Este cromo pertence a outra posição do álbum.');
                     }
                 });
             }
@@ -2125,13 +2149,30 @@ function renderInventory() {
         const player = allPlayersCatalog.find((entry) => entry.id === sticker.idplayer);
         if (player) {
             const wrapper = document.createElement('div');
-            wrapper.className = 'cromo-wrapper';
+            wrapper.className = 'cromo-wrapper is-pasteable';
             wrapper.draggable = true;
+            wrapper.tabIndex = 0;
+            wrapper.setAttribute('role', 'button');
+            wrapper.setAttribute('aria-label', `Colar o cromo de ${player.nome}`);
             wrapper.innerHTML = createStickerHTML(player, sticker.casta);
+            let suppressClickAfterDrag = false;
+
+            wrapper.addEventListener('click', async () => {
+                if (!suppressClickAfterDrag) await pasteInventorySticker(sticker, player);
+            });
+            wrapper.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    wrapper.click();
+                }
+            });
 
             // Drag Start
             wrapper.addEventListener('dragstart', (e) => {
+                suppressClickAfterDrag = true;
                 e.dataTransfer.setData('text/plain', player.id);
+                e.dataTransfer.setData('application/x-giria-sticker-id', sticker.id);
+                e.dataTransfer.effectAllowed = 'move';
                 wrapper.querySelector('.cromo-card').classList.add('dragging');
             });
 
@@ -2139,6 +2180,7 @@ function renderInventory() {
             wrapper.addEventListener('dragend', () => {
                 const draggingCard = wrapper.querySelector('.cromo-card');
                 if (draggingCard) draggingCard.classList.remove('dragging');
+                window.setTimeout(() => { suppressClickAfterDrag = false; }, 500);
             });
 
             inventoryGrid.appendChild(wrapper);
@@ -2146,19 +2188,67 @@ function renderInventory() {
     });
 }
 
+function findAvailableStickerForPlayer(playerId, stickerId = null) {
+    return userStickers.find((sticker) =>
+        sticker.idplayer === playerId &&
+        (!stickerId || sticker.id === stickerId) &&
+        sticker.Nacaderneta !== true &&
+        normalizeSeasonValue(sticker.temporada || sticker.temporadaKey || '') === currentSeason
+    );
+}
+
+async function pasteAvailableStickerToSlot(playerId, slotEl) {
+    const sticker = findAvailableStickerForPlayer(playerId);
+    if (!sticker) {
+        alert('Não tens este cromo no inventário para esta época.');
+        return;
+    }
+    await pasteSticker(playerId, slotEl, sticker.id);
+}
+
+async function pasteInventorySticker(sticker, player) {
+    const club = getPlayerClub(player);
+    const country = getClubCountry(club);
+    if (!club || !country) {
+        alert('Não foi possível encontrar a equipa deste cromo.');
+        return;
+    }
+
+    if (currentView !== 'album-page' || selectedClub?.id !== club.id) {
+        selectedClub = club;
+        selectedCountry = country;
+        selectedContinent = country.continente || selectedContinent;
+        currentView = 'album-page';
+        updateNavigation();
+    }
+
+    const slotEl = Array.from(stickerSlotsGrid.querySelectorAll('.sticker-slot'))
+        .find((slot) => slot.dataset.playerId === player.id);
+    if (!slotEl) {
+        alert('Este jogador não tem uma posição disponível nesta equipa.');
+        return;
+    }
+    await pasteSticker(player.id, slotEl, sticker.id);
+    const pastedSlot = Array.from(stickerSlotsGrid.querySelectorAll('.sticker-slot'))
+        .find((slot) => slot.dataset.playerId === player.id);
+    pastedSlot?.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+
 // Handle pasting a sticker to its designated slot
-async function pasteSticker(playerId, slotEl) {
+async function pasteSticker(playerId, slotEl, stickerId = null) {
+    if (!slotEl || slotEl.dataset.playerId !== playerId) return;
+    if (pendingStickerPasteIds.has(playerId)) return;
+
+    const stickerDoc = findAvailableStickerForPlayer(playerId, stickerId);
+    if (!stickerDoc) {
+        alert('Não possuis este cromo no inventário para esta época.');
+        return;
+    }
+
+    pendingStickerPasteIds.add(playerId);
     let awardedTeamRewards = [];
     showLoader();
     try {
-        // Find the sticker document inside inventory (Nacaderneta !== true)
-        const stickerDoc = userStickers.find(s => s.idplayer === playerId && s.Nacaderneta !== true);
-        if (!stickerDoc) {
-            alert("Não possuis este cromo no inventário!");
-            hideLoader();
-            return;
-        }
-
         // Set Nacaderneta = true
         await updateDoc(doc(db, 'caderneta', stickerDoc.id), {
             Nacaderneta: true
@@ -2178,7 +2268,9 @@ async function pasteSticker(playerId, slotEl) {
         if (club) awardedTeamRewards = await checkCompletedCadernetaTeamRewards([club.id]);
         
         // Colagem effect
-        const visualCard = slotEl.querySelector('.cromo-card');
+        const pastedSlot = Array.from(stickerSlotsGrid.querySelectorAll('.sticker-slot'))
+            .find((slot) => slot.dataset.playerId === playerId);
+        const visualCard = pastedSlot?.querySelector('.cromo-card');
         if (visualCard) {
             visualCard.style.transform = 'scale(0.5)';
             visualCard.style.transition = 'transform 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275)';
@@ -2189,8 +2281,10 @@ async function pasteSticker(playerId, slotEl) {
     } catch (e) {
         console.error("Erro ao colar cromo:", e);
         alert("Erro ao colar cromo. Tente novamente.");
+    } finally {
+        pendingStickerPasteIds.delete(playerId);
+        hideLoader();
     }
-    hideLoader();
     showTeamRewardNotice(awardedTeamRewards);
 }
 

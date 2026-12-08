@@ -1,4 +1,4 @@
-import {doc, onSnapshot} from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+import {doc, getDoc, onSnapshot} from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 
 const REWARDS_DOCUMENT = 'caderneta-team-rewards';
 
@@ -26,6 +26,12 @@ function readCadernetaTeamRewards(snapshot, season) {
             : commonLegacyTeamAmount(data?.rewards?.[key]),
         album: Number.isSafeInteger(album) && album > 0 ? album : 0
     };
+}
+
+// Mantém compatibilidade com páginas que ainda usam a leitura de uma só vez.
+export async function loadCadernetaTeamRewards(db, season) {
+    const snapshot = await getDoc(doc(db, 'paineis', REWARDS_DOCUMENT));
+    return readCadernetaTeamRewards(snapshot, season);
 }
 
 export function subscribeCadernetaTeamRewards(db, season, onUpdate, onError = () => {}) {
