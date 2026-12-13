@@ -79,8 +79,11 @@ export async function claimCompletedCadernetaTeamRewards({
 }) {
     const currentSeason = compactSeason(season);
     const pastedPlayerIds = new Set(stickers
-        .filter(sticker => sticker.Nacaderneta === true &&
-            compactSeason(sticker.temporada || sticker.temporadaKey || '') === currentSeason)
+        .filter(sticker => {
+            if (sticker.Nacaderneta !== true) return false;
+            const stickerSeason = compactSeason(sticker.temporada || sticker.temporadaKey || '');
+            return !stickerSeason || stickerSeason === currentSeason;
+        })
         .map(sticker => sticker.idplayer));
     const selectedIds = clubIds ? new Set(clubIds) : null;
     const awarded = [];

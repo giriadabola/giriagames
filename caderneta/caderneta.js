@@ -472,6 +472,11 @@ function normalizeSeasonValue(value = "") {
     return String(value).replace(/\//g, '').trim();
 }
 
+function stickerMatchesCurrentSeason(sticker) {
+    const stickerSeason = normalizeSeasonValue(sticker.temporada || sticker.temporadaKey || '');
+    return !stickerSeason || stickerSeason === currentSeason;
+}
+
 function isShopUnlocked() {
     if (currentUserStatus === 'ruler') {
         return true;
@@ -561,7 +566,7 @@ function getStickerPlayer(sticker) {
 function getTradableUserStickers() {
     return userStickers
         .filter((sticker) => sticker.Nacaderneta !== true)
-        .filter((sticker) => normalizeSeasonValue(sticker.temporada || sticker.temporadaKey || '') === currentSeason);
+        .filter(stickerMatchesCurrentSeason);
 }
 
 function getStickerDisplayName(sticker) {
@@ -1839,7 +1844,7 @@ function renderAlbumPage() {
             const sticker = userStickers.find(s =>
                 s.idplayer === player.id &&
                 s.Nacaderneta === true &&
-                normalizeSeasonValue(s.temporada || s.temporadaKey || '') === currentSeason
+                stickerMatchesCurrentSeason(s)
             );
 
             if (sticker) {
@@ -2104,10 +2109,7 @@ function renderInventory() {
     // Filter stickers that are NOT pasted in the album and match the current season
     const availableStickers = userStickers
         .filter((sticker) => sticker.Nacaderneta !== true)
-        .filter((sticker) => {
-            const stickerSeason = normalizeSeasonValue(sticker.temporada || sticker.temporadaKey || '');
-            return stickerSeason === currentSeason;
-        })
+        .filter(stickerMatchesCurrentSeason)
         .filter((sticker) => {
             if (!inventoryContextFilterEnabled || !context) return true;
 
@@ -2193,7 +2195,7 @@ function findAvailableStickerForPlayer(playerId, stickerId = null) {
         sticker.idplayer === playerId &&
         (!stickerId || sticker.id === stickerId) &&
         sticker.Nacaderneta !== true &&
-        normalizeSeasonValue(sticker.temporada || sticker.temporadaKey || '') === currentSeason
+        stickerMatchesCurrentSeason(sticker)
     );
 }
 
