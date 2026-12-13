@@ -44,6 +44,13 @@ function hasCadernetaAccess(user) {
         (Array.isArray(modern) && modern.includes('caderneta'));
 }
 
+function commonLegacyTeamAmount(teamRewards) {
+    if (!teamRewards || typeof teamRewards !== 'object' || Array.isArray(teamRewards)) return undefined;
+    const values = Object.values(teamRewards).filter(value => Number.isSafeInteger(value) && value >= 0);
+    if (!values.length || new Set(values).size !== 1) return undefined;
+    return values[0];
+}
+
 function buildCadernetaRewardFunction({admin, db, getLatestSeason, compactSeason}, rewardType) {
     const {writeWallet, movement} = buildFinanceCommon({admin, db});
     const isAlbumReward = rewardType === 'album';
@@ -65,6 +72,7 @@ function buildCadernetaRewardFunction({admin, db, getLatestSeason, compactSeason
         const userRef = db.collection('users').doc(uid);
         const clubRef = isAlbumReward ? null : db.collection('clubes').doc(clubId);
         const rewardsRef = db.collection('paineis').doc(TEAM_REWARDS_DOC);
+        // A mesma pessoa pode ganhar em equipas diferentes, mas só uma vez por equipa e época.
         const claimId = createHash('sha256')
             .update(isAlbumReward ? `${uid}:${seasonKey}:album:entire` : `${uid}:${seasonKey}:${clubId}`)
             .digest('hex');
@@ -88,9 +96,13 @@ function buildCadernetaRewardFunction({admin, db, getLatestSeason, compactSeason
             const [rewardsSnap, clubSnap] = await Promise.all(rewardReads);
             if (!isAlbumReward && !clubSnap.exists) throw new HttpsError('not-found', 'Equipa não encontrada.');
 
+            const rewardSettings = rewardsSnap.data() || {};
+            const configuredTeamAmount = rewardSettings.teamRewardAmounts?.[seasonKey];
             const configuredAmount = isAlbumReward
-                ? rewardsSnap.data()?.albumRewards?.[seasonKey]
-                : rewardsSnap.data()?.rewards?.[seasonKey]?.[clubId];
+                ? rewardSettings.albumRewards?.[seasonKey]
+                : Number.isSafeInteger(configuredTeamAmount) && configuredTeamAmount >= 0
+                    ? configuredTeamAmount
+                    : commonLegacyTeamAmount(rewardSettings.rewards?.[seasonKey]);
             if (configuredAmount === undefined || configuredAmount === null) {
                 return {awarded: false, configured: false};
             }
@@ -123,8 +135,11 @@ function buildCadernetaRewardFunction({admin, db, getLatestSeason, compactSeason
 
             const pastedPlayerIds = new Set(stickersSnap.docs
                 .map(doc => doc.data())
-                .filter(sticker => sticker.Nacaderneta === true &&
-                    compactSeason(sticker.temporada || sticker.temporadaKey || '') === seasonKey)
+                .filter(sticker => {
+                    if (sticker.Nacaderneta !== true) return false;
+                    const stickerSeason = compactSeason(sticker.temporada || sticker.temporadaKey || '');
+                    return !stickerSeason || stickerSeason === seasonKey;
+                })
                 .map(sticker => sticker.idplayer));
             const isComplete = targetPlayers.every(player => pastedPlayerIds.has(player.id));
             if (!isComplete) return {awarded: false, complete: false};
