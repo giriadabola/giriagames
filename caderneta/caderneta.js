@@ -1,6 +1,6 @@
 // caderneta/caderneta.js
 import { db, auth } from "../core/firebase.js";
-import { callFinance, readMiniBalance } from '../core/finance-client.js';
+import { callFinance, hasPendingFinanceOperation, isFinanceConfirmationPending, readMiniBalance } from '../core/finance-client.js';
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
 import { doc, getDoc, collection, getDocs, query, where, updateDoc, addDoc, serverTimestamp, writeBatch } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 import { COUNTRY_NAME_TO_ISO, normalizeCountryName } from "./map-data.js";
@@ -13,6 +13,7 @@ import { fetchUniqueSeasons, getPlayerSeasonData, hasPlayerDataForSeason } from 
 import { compactSeason, getLatestSeason, getSeasonData, mergeUserSeasonData } from "../core/user-season.js";
 import { claimCompletedCadernetaTeamRewards } from "./team-rewards.js";
 import { getPastedPlayerIds, loadUserStickerInventory, pasteUserSticker, stickerMatchesSeason } from './sticker-inventory.js';
+import {createPackReveal} from './pack-reveal.js';
 
 // App state
 let currentUser = null;
@@ -34,6 +35,7 @@ const pendingStickerPasteIds = new Set();
 let cadernetaRewardToastTimer = null;
 let pendingGiftRevealQueue = [];
 let isProcessingGiftQueue = false;
+let purchasingPackType = null;
 
 let eligiblePlayers = [];
 let allPlayersCatalog = [];
@@ -140,6 +142,7 @@ const btnOpenShop = document.getElementById('btn-open-shop');
 const btnCloseShop = document.getElementById('btn-close-shop');
 const buyPackBtns = document.querySelectorAll('.buy-pack-btn');
 const shopModalSubtitle = shopModal?.querySelector('.modal-subtitle');
+const shopPurchaseStatus = document.getElementById('shop-purchase-status');
 const shopTabButtons = document.querySelectorAll('.shop-tab-btn');
 const shopTabPanels = document.querySelectorAll('.shop-tab-panel');
 const tradeUserStickersContainer = document.getElementById('trade-user-stickers');
@@ -151,41 +154,8 @@ const incomingTradeProposalsContainer = document.getElementById('incoming-trade-
 const outgoingTradeProposalsContainer = document.getElementById('outgoing-trade-proposals');
 
 const revealModal = document.getElementById('reveal-modal');
-const revealCardsContainer = document.getElementById('reveal-cards-container');
 const btnFinishReveal = document.getElementById('btn-finish-reveal');
-const revealPackStage = document.getElementById('reveal-pack-stage');
-const revealPackSparkles = document.getElementById('reveal-pack-sparkles');
-const revealPackArt = document.getElementById('reveal-pack-art');
-const revealKicker = document.getElementById('reveal-kicker');
-const revealTitle = document.getElementById('reveal-title');
-const revealSubtitle = document.getElementById('reveal-subtitle');
-
-const REVEAL_PACK_THEME = {
-    normal: {
-        label: 'Saqueta Normal',
-        asset: 'caderneta/assets/pack-normal.svg',
-        glow: 'rgba(194, 202, 214, 0.56)',
-        accent: 'rgba(255, 212, 132, 0.72)'
-    },
-    rara: {
-        label: 'Saqueta Rara',
-        asset: 'caderneta/assets/pack-rara.svg',
-        glow: 'rgba(95, 176, 255, 0.62)',
-        accent: 'rgba(195, 230, 255, 0.8)'
-    },
-    epica: {
-        label: 'Saqueta Epica',
-        asset: 'caderneta/assets/pack-epica.svg',
-        glow: 'rgba(189, 114, 255, 0.66)',
-        accent: 'rgba(240, 204, 255, 0.82)'
-    },
-    lendaria: {
-        label: 'Saqueta Lendaria',
-        asset: 'caderneta/assets/pack-lendaria.svg',
-        glow: 'rgba(255, 157, 73, 0.72)',
-        accent: 'rgba(255, 234, 166, 0.88)'
-    }
-};
+const packReveal = createPackReveal(revealModal, createRevealStickerHTML);
 
 function logUserAction(actionDescription) {
     if (!currentUser) return;
@@ -440,10 +410,11 @@ function playNextGiftReveal() {
 
     if (!nextGiftReveal) {
         isProcessingGiftQueue = false;
-        return;
+        return false;
     }
 
-    setupRevealScreen(nextGiftReveal.packType, nextGiftReveal.drawnPlayers);
+    packReveal.open(nextGiftReveal.packType, nextGiftReveal.drawnPlayers);
+    return true;
 }
 
 function getPackConfigForType(packType) {
@@ -455,20 +426,16 @@ function applyPackPricingToShop() {
     document.querySelectorAll('.pack-buy-card').forEach((card) => {
         const packType = card.dataset.packType;
         const priceElement = card.querySelector('.pack-price');
-        const buyButton = card.querySelector('.buy-pack-btn');
         const packConfig = getPackConfigForType(packType);
         const hasValidPricing = Number.isFinite(packConfig?.price) && packConfig.price > 0;
 
         if (priceElement) {
             priceElement.innerHTML = hasValidPricing
                 ? `<i class="fas fa-coins"></i> ${packConfig.price} ${getMiniGameCurrencyLabel(packConfig.currency)}`
-                : '<i class="fas fa-ban"></i> Preco por configurar';
-        }
-
-        if (buyButton) {
-            buyButton.disabled = !hasValidPricing;
+                : '<i class="fas fa-ban"></i> Preço por configurar';
         }
     });
+    updateShopAvailability();
 }
 
 function normalizeSeasonValue(value = "") {
@@ -495,36 +462,67 @@ async function loadUserSeasonPredictionCount() {
     const predictionsQuery = query(collection(db, 'palpites'), where('userId', '==', currentUser.uid));
     const predictionsSnap = await getDocs(predictionsQuery);
 
-    userSeasonPredictedGames = predictionsSnap.docs.filter((docSnap) => {
-        const seasonValue = docSnap.data()?.temporada || "";
-        return normalizeSeasonValue(seasonValue) === currentSeason;
-    }).length;
+    const gameIds = predictionsSnap.docs.map(docSnap => docSnap.data())
+        .filter(prediction => prediction.jogoId && normalizeSeasonValue(prediction.temporada || '') === currentSeason)
+        .map(prediction => prediction.jogoId);
+    userSeasonPredictedGames = new Set(gameIds).size;
+}
+
+function isPackConfirmationPending(packType) {
+    return Boolean(packType) && hasPendingFinanceOperation('purchaseCadernetaPack', {packType});
+}
+
+function hasPendingPackPurchase() {
+    return [...buyPackBtns].some(button => isPackConfirmationPending(button.closest('.pack-buy-card')?.dataset.packType));
+}
+
+function setShopPurchaseStatus(message, state = 'info') {
+    if (!shopPurchaseStatus) {
+        if (message && state !== 'info') alert(message);
+        return;
+    }
+    shopPurchaseStatus.textContent = message;
+    shopPurchaseStatus.dataset.state = state;
+    shopPurchaseStatus.classList.toggle('hidden', !message);
+    if (message && state !== 'info') shopPurchaseStatus.scrollIntoView({block: 'nearest'});
 }
 
 function updateShopAvailability() {
     const unlocked = isShopUnlocked();
+    const awaitingConfirmation = hasPendingPackPurchase();
+    const purchasing = purchasingPackType !== null;
     const remainingGames = getRemainingGamesForShopUnlock();
 
     if (btnOpenShop) {
-        btnOpenShop.disabled = !unlocked;
-        btnOpenShop.title = unlocked
+        btnOpenShop.disabled = purchasing || (!unlocked && !awaitingConfirmation);
+        btnOpenShop.title = unlocked || awaitingConfirmation
             ? "Loja de Saquetas desbloqueada"
             : `Desbloqueia com ${REQUIRED_PREDICTED_GAMES_FOR_SHOP} jogos palpitados na temporada`;
     }
 
     if (shopModalSubtitle) {
         shopModalSubtitle.textContent = unlocked
-            ? "Escolhe a saqueta ideal para reforcar o teu album. Cada saqueta contem 6 cromos!"
-            : `Mercado bloqueado: precisas de ${REQUIRED_PREDICTED_GAMES_FOR_SHOP} jogos palpitados na temporada ${currentSeasonLabel || 'atual'}. Tens ${userSeasonPredictedGames} e faltam ${remainingGames}.`;
+            ? 'Escolhe a saqueta ideal para reforçar o teu álbum. Cada saqueta contém 6 cromos!'
+            : awaitingConfirmation
+                ? 'Tens uma compra anterior por confirmar.'
+                : `Mercado bloqueado: precisas de ${REQUIRED_PREDICTED_GAMES_FOR_SHOP} jogos palpitados na época ${currentSeasonLabel || 'atual'}. Tens ${userSeasonPredictedGames} e faltam ${remainingGames}.`;
     }
 
     buyPackBtns.forEach((button) => {
-        const card = button.closest('.pack-buy-card');
-        const packConfig = card ? getPackConfigForType(card.dataset.packType) : null;
+        const packType = button.closest('.pack-buy-card')?.dataset.packType;
+        const packConfig = getPackConfigForType(packType);
         const hasValidPricing = Number.isFinite(packConfig?.price) && packConfig.price > 0;
-        button.disabled = !unlocked || !hasValidPricing;
-        button.textContent = unlocked ? 'Comprar' : `Bloqueado (${userSeasonPredictedGames}/${REQUIRED_PREDICTED_GAMES_FOR_SHOP})`;
+        const pending = isPackConfirmationPending(packType);
+        button.disabled = purchasing || (!pending && (!unlocked || !hasValidPricing));
+
+        if (purchasingPackType === packType) button.textContent = 'A confirmar…';
+        else if (pending) button.textContent = 'Confirmar compra';
+        else button.textContent = unlocked ? 'Comprar' : `Bloqueado (${userSeasonPredictedGames}/${REQUIRED_PREDICTED_GAMES_FOR_SHOP})`;
     });
+
+    shopModal?.querySelector('.packs-grid')?.setAttribute('aria-busy', String(purchasing));
+    btnCloseShop?.setAttribute('aria-disabled', String(purchasing));
+    shopTabButtons.forEach(button => { button.disabled = purchasing; });
 }
 
 function switchShopTab(tabId) {
@@ -862,20 +860,24 @@ function setupEventListeners() {
     });
 
     // Shop modal controls
-    btnOpenShop.addEventListener('click', async () => {
-        if (!isShopUnlocked()) {
-            alert(`O mercado de saquetas desbloqueia apenas aos ${REQUIRED_PREDICTED_GAMES_FOR_SHOP} jogos palpitados na temporada. Tens ${userSeasonPredictedGames}/${REQUIRED_PREDICTED_GAMES_FOR_SHOP}.`);
+    btnOpenShop.addEventListener('click', () => {
+        const awaitingConfirmation = hasPendingPackPurchase();
+        if (!isShopUnlocked() && !awaitingConfirmation) {
+            alert(`O mercado de saquetas desbloqueia apenas aos ${REQUIRED_PREDICTED_GAMES_FOR_SHOP} jogos palpitados na época. Tens ${userSeasonPredictedGames}/${REQUIRED_PREDICTED_GAMES_FOR_SHOP}.`);
             return;
         }
         switchShopTab('comprar');
-        await refreshTradePanels();
+        updateShopAvailability();
         shopModal.classList.add('active');
+        if (awaitingConfirmation) {
+            setShopPurchaseStatus('Tens uma compra por confirmar. Carrega em «Confirmar compra» para veres o resultado sem pagar novamente.');
+        }
     });
     btnCloseShop.addEventListener('click', () => {
-        shopModal.classList.remove('active');
+        if (purchasingPackType === null) shopModal.classList.remove('active');
     });
     shopModal.addEventListener('click', (e) => {
-        if (e.target === shopModal) shopModal.classList.remove('active');
+        if (e.target === shopModal && purchasingPackType === null) shopModal.classList.remove('active');
     });
 
     shopTabButtons.forEach((button) => {
@@ -895,27 +897,22 @@ function setupEventListeners() {
 
     // Buy pack buttons
     buyPackBtns.forEach(btn => {
-        btn.addEventListener('click', async (e) => {
-            const card = e.target.closest('.pack-buy-card');
-            const packType = card.dataset.packType;
-            await handlePackPurchase(packType);
-        });
+        btn.addEventListener('click', () => handlePackPurchase(btn.closest('.pack-buy-card')?.dataset.packType));
     });
 
     // Reveal finish button
     btnFinishReveal.addEventListener('click', async () => {
-        revealModal.classList.remove('reveal-modal-opening', 'reveal-modal-burst', 'reveal-modal-ready');
-        if (revealPackSparkles) revealPackSparkles.innerHTML = '';
-
-        if (pendingGiftRevealQueue.length > 0) {
-            playNextGiftReveal();
-            return;
-        }
-
-        revealModal.classList.remove('active');
+        packReveal.close();
         try {
-            await loadDatabaseData();
-            updateNavigation();
+            if (playNextGiftReveal()) return;
+        } catch (error) {
+            console.error('Não foi possível apresentar a saqueta oferecida:', error);
+            pendingGiftRevealQueue = [];
+            isProcessingGiftQueue = false;
+            alert('As saquetas oferecidas já foram guardadas no inventário.');
+        }
+        try {
+            await refreshInventoryAfterPack();
         } catch (error) {
             console.error('Erro ao atualizar o inventário depois de abrir a saqueta:', error);
             alert('Não foi possível atualizar o inventário. Recarrega a página para voltares a ver os teus cromos.');
@@ -1263,7 +1260,7 @@ function renderCountriesLegacy() {
 }
 
 function normalizeText(value = "") {
-    return value
+    return String(value ?? '')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
@@ -1935,11 +1932,7 @@ function getStickerMeta(player) {
 }
 
 function getPositionPriority(position = '') {
-    const normalized = (position || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .trim();
+    const normalized = normalizeText(position);
 
     if (
         normalized.includes('guarda') ||
@@ -2040,8 +2033,9 @@ function createStickerCardMarkup(player, casta, variant = 'inventory') {
     const rarityBadgeMarkup = variant === 'reveal'
         ? `<span class="cromo-rarity-badge ${cardClass}">${casta}</span>`
         : '';
-    const playerNameParts = (player.nome || '').trim().split(/\s+/).filter(Boolean);
-    const playerFirstName = playerNameParts.shift() || player.nome || '';
+    const playerName = String(player.nome || 'Jogador');
+    const playerNameParts = playerName.trim().split(/\s+/).filter(Boolean);
+    const playerFirstName = playerNameParts.shift() || playerName;
     const playerLastName = playerNameParts.join(' ') || playerFirstName;
     const positionIconClass = getPositionIconClass(meta.position);
     const positionClass = getPositionClass(meta.position);
@@ -2079,7 +2073,7 @@ function createStickerCardMarkup(player, casta, variant = 'inventory') {
         <div class="cromo-card ${cardClass} ${variantClass}">
             ${rarityBadgeMarkup}
             <div class="cromo-photo-stage">
-                <img src="${meta.faceImage}" alt="${player.nome}" class="cromo-photo-image" onerror="if (this.src.includes('.webp')) { this.src = this.src.replace(/\.webp$/i, '.png'); } else { this.onerror = null; this.src = '${DEFAULT_FACE_IMAGE}'; }">
+                <img src="${meta.faceImage}" alt="${playerName}" class="cromo-photo-image" onerror="if (this.src.includes('.webp')) { this.src = this.src.replace(/\.webp$/i, '.png'); } else { this.onerror = null; this.src = '${DEFAULT_FACE_IMAGE}'; }">
                 <div class="cromo-photo-stripes"></div>
                 <div class="cromo-photo-overlay"></div>
             </div>
@@ -2314,7 +2308,7 @@ async function pasteSticker(playerId, slotEl, stickerId = null) {
         const player = eligiblePlayers.find(entry => entry.id === playerId);
         const club = getPlayerClub(player);
         if (club) awardedTeamRewards = await checkCompletedCadernetaTeamRewards([club.id]);
-        
+
         // Colagem effect
         const pastedSlot = Array.from(stickerSlotsGrid.querySelectorAll('.sticker-slot'))
             .find((slot) => slot.dataset.playerId === playerId);
@@ -2336,215 +2330,77 @@ async function pasteSticker(playerId, slotEl, stickerId = null) {
     showTeamRewardNotice(awardedTeamRewards);
 }
 
-// Purchase and roll a pack
-async function handlePackPurchase(packType) {
-    if (isPurchasingPack) return;
-    if (!isShopUnlocked()) {
-        alert(`Precisas de ${REQUIRED_PREDICTED_GAMES_FOR_SHOP} jogos palpitados nesta época.`);
-        return;
-    }
-    isPurchasingPack = true;
-    showLoader();
-    shopModal.classList.remove('active');
+async function refreshInventoryAfterPack() {
+    await loadDatabaseData();
+    updateNavigation();
+    return !inventoryFromCache;
+}
+
+async function presentPurchasedPack(result) {
     try {
-        const result = await callFinance('purchaseCadernetaPack', {packType});
         if (result.currency === 'mini-gcoins') userMiniGcoins = result.newBalance;
         else {
             userGcoins = result.newBalance;
             const topBalance = document.getElementById('top-user-gcoins-value');
             if (topBalance) topBalance.textContent = userGcoins.toLocaleString('pt-PT');
         }
-        setupRevealScreen(result.packType, result.drawnPlayers);
+
+        packReveal.open(result.packType, result.drawnPlayers);
+        shopModal.classList.remove('active');
+        setShopPurchaseStatus('');
+        return;
+    } catch (error) {
+        console.error('A compra foi concluída, mas não foi possível revelar a saqueta:', error);
+        packReveal.close();
+    }
+
+    // O pagamento e os cromos já foram registados na mesma transação do servidor.
+    // Se a animação falhar, o utilizador pode recuperar os cromos no inventário.
+    setShopPurchaseStatus('Saqueta comprada! A atualizar o teu inventário…', 'success');
+    let inventoryUpdated = false;
+    try {
+        inventoryUpdated = await refreshInventoryAfterPack();
+    } catch (error) {
+        console.warn('Não foi possível atualizar o inventário depois da compra:', error);
+    }
+
+    setShopPurchaseStatus(inventoryUpdated
+        ? 'Saqueta comprada! Os teus cromos já estão no inventário.'
+        : 'Saqueta comprada! Recarrega a página para veres os cromos que foram guardados.', 'success');
+}
+
+async function handlePackPurchase(packType) {
+    if (purchasingPackType !== null || !getCadernetaPackDefinitionByType(packType)) return;
+    if (!isShopUnlocked() && !isPackConfirmationPending(packType)) {
+        setShopPurchaseStatus(`Precisas de ${REQUIRED_PREDICTED_GAMES_FOR_SHOP} jogos palpitados nesta época.`, 'error');
+        return;
+    }
+
+    purchasingPackType = packType;
+    try {
+        // A compra mantém a loja aberta para que o carregamento inicial da página
+        // e a sua recarga automática não interfiram com o pagamento.
+        setShopPurchaseStatus('A confirmar a compra da saqueta…');
+        updateShopAvailability();
+
+        const result = await callFinance('purchaseCadernetaPack', {packType}, {
+            validateResponse: receipt => receipt?.success === true
+        });
+        await presentPurchasedPack(result);
     } catch (error) {
         console.error('Erro na compra da saqueta:', error);
-        alert(error.message || 'Não foi possível comprar a saqueta. Tenta novamente.');
+        if (isFinanceConfirmationPending(error)) {
+            setShopPurchaseStatus('Não foi possível confirmar a compra. Carrega em «Confirmar compra» nesta saqueta para veres o resultado sem pagar novamente.', 'error');
+        } else {
+            let message = 'Não foi possível comprar a saqueta. Tenta novamente.';
+            if (error?.code === 'functions/not-found') message = 'O serviço de compra de saquetas está indisponível.';
+            else if (error?.code === 'functions/unauthenticated') message = 'A tua sessão terminou. Volta a iniciar sessão para comprar a saqueta.';
+            else if (error?.code?.startsWith('functions/') && error.message) message = error.message;
+            setShopPurchaseStatus(message, 'error');
+        }
     } finally {
-        isPurchasingPack = false;
-        hideLoader();
-    }
-}
-
-// Reveal cards inside modal one by one
-function setupRevealScreen(packType, draws) {
-    revealCardsContainer.innerHTML = '';
-    btnFinishReveal.classList.add('hidden');
-    revealModal.classList.add('active');
-    revealModal.classList.remove('reveal-modal-opening', 'reveal-modal-burst', 'reveal-modal-ready');
-    if (revealPackSparkles) revealPackSparkles.innerHTML = '';
-
-    const theme = REVEAL_PACK_THEME[packType] || REVEAL_PACK_THEME.normal;
-    const bestRarity = getTopRarity(draws);
-    const rarityCount = draws.filter((draw) => draw.rarity === bestRarity).length;
-
-    if (revealPackArt) {
-        revealPackArt.src = theme.asset;
-        revealPackArt.alt = theme.label;
-    }
-
-    if (revealKicker) {
-        revealKicker.textContent = theme.label;
-    }
-
-    if (revealTitle) {
-        revealTitle.textContent = bestRarity === 'lendario'
-            ? 'Explosao lendaria no pack!'
-            : `A tua ${theme.label.toLowerCase()} chegou`;
-    }
-
-    if (revealSubtitle) {
-        revealSubtitle.textContent = buildRevealSubtitle(bestRarity, rarityCount);
-    }
-
-    let revealedCount = 0;
-
-    draws.forEach((draw, index) => {
-        const wrapper = document.createElement('div');
-        wrapper.className = `reveal-card-wrapper rarity-${draw.rarity}`;
-        wrapper.style.setProperty('--reveal-rarity-glow', getRarityGlow(draw.rarity));
-
-        wrapper.innerHTML = `
-            <div class="flip-card-inner">
-                <div class="flip-card-front">
-                    <i class="fas fa-futbol"></i>
-                    <span class="reveal-card-front-label">Toque para revelar</span>
-                </div>
-                <div class="flip-card-back">
-                    ${createRevealStickerHTML(draw.player, draw.rarity)}
-                </div>
-            </div>
-        `;
-
-        wrapper.addEventListener('click', () => {
-            if (!revealModal.classList.contains('reveal-modal-ready')) return;
-            if (!wrapper.classList.contains('revealed')) {
-                wrapper.classList.add('revealed');
-                triggerRevealCardEffect(wrapper, draw.rarity);
-                revealedCount++;
-                if (revealedCount === draws.length) {
-                    btnFinishReveal.classList.remove('hidden');
-                    if (revealSubtitle) {
-                        revealSubtitle.textContent = draws.length === 1
-                            ? 'Cromo revelado! Guarda agora o cromo no teu inventario.'
-                            : 'Todos revelados. Guarda agora os cromos no teu inventario.';
-                    }
-                }
-            }
-        });
-
-        revealCardsContainer.appendChild(wrapper);
-
-        window.setTimeout(() => {
-            wrapper.classList.add('is-visible');
-        }, 1100 + (index * 90));
-    });
-
-    window.setTimeout(() => {
-        revealModal.classList.add('reveal-modal-opening');
-    }, 30);
-
-    window.setTimeout(() => {
-        revealModal.classList.add('reveal-modal-burst');
-        spawnRevealParticles(bestRarity, bestRarity === 'lendario' ? 26 : 18);
-    }, 520);
-
-    window.setTimeout(() => {
-        revealModal.classList.add('reveal-modal-ready');
-    }, 980);
-
-    window.setTimeout(() => {
-        revealModal.classList.remove('reveal-modal-burst');
-    }, 1700);
-}
-
-function getTopRarity(draws) {
-    const rarityWeight = { comum: 1, raro: 2, epico: 3, lendario: 4 };
-
-    return draws.reduce((best, draw) => {
-        return rarityWeight[draw.rarity] > rarityWeight[best] ? draw.rarity : best;
-    }, 'comum');
-}
-
-function buildRevealSubtitle(bestRarity, rarityCount) {
-    if (bestRarity === 'lendario') {
-        return rarityCount > 1
-            ? `Sairam ${rarityCount} cromos lendarios. Clica em cada carta e aproveita o momento.`
-            : 'Sentiu-se o brilho dourado. Clica em cada carta para revelar a tua abertura.';
-    }
-
-    if (bestRarity === 'epico') {
-        return 'Ha energia epica neste pack. Clica em cada carta para descobrires os 6 cromos.';
-    }
-
-    if (bestRarity === 'raro') {
-        return 'Boa abertura. Os cromos entraram com mais brilho desta vez.';
-    }
-
-    return 'Clica nos cromos para os revelar um a um.';
-}
-
-function getRarityGlow(rarity) {
-    const glowByRarity = {
-        comum: 'rgba(203, 213, 225, 0.28)',
-        raro: 'rgba(110, 188, 255, 0.34)',
-        epico: 'rgba(206, 123, 255, 0.4)',
-        lendario: 'rgba(255, 196, 102, 0.48)'
-    };
-
-    return glowByRarity[rarity] || glowByRarity.comum;
-}
-
-function triggerRevealCardEffect(wrapper, rarity) {
-    wrapper.classList.remove('fx-raro', 'fx-epico', 'fx-lendario');
-    void wrapper.offsetWidth;
-
-    if (rarity === 'raro') {
-        wrapper.classList.add('fx-raro');
-        spawnRevealParticles('raro', 10);
-        return;
-    }
-
-    if (rarity === 'epico') {
-        wrapper.classList.add('fx-epico');
-        spawnRevealParticles('epico', 18);
-        return;
-    }
-
-    if (rarity === 'lendario') {
-        wrapper.classList.add('fx-lendario');
-        spawnRevealParticles('lendario', 24);
-    }
-}
-
-function spawnRevealParticles(rarity, amount = 18) {
-    if (!revealPackSparkles) return;
-
-    const palettes = {
-        comum: ['rgba(255,255,255,0.92)', 'rgba(203,213,225,0.82)', 'rgba(164,176,190,0.72)'],
-        raro: ['rgba(222,244,255,0.95)', 'rgba(110,188,255,0.88)', 'rgba(64,135,255,0.78)'],
-        epico: ['rgba(248,225,255,0.96)', 'rgba(206,123,255,0.88)', 'rgba(138,58,221,0.76)'],
-        lendario: ['rgba(255,246,214,0.98)', 'rgba(255,196,102,0.9)', 'rgba(255,132,41,0.78)']
-    };
-
-    const colors = palettes[rarity] || palettes.comum;
-
-    for (let index = 0; index < amount; index++) {
-        const particle = document.createElement('span');
-        const angle = (360 / amount) * index + Math.random() * 16;
-        const distance = -(90 + Math.random() * 78);
-        const size = 5 + Math.random() * 7;
-        const color = colors[index % colors.length];
-
-        particle.className = 'reveal-particle';
-        particle.style.setProperty('--particle-angle', `${angle}deg`);
-        particle.style.setProperty('--particle-distance', `${distance}px`);
-        particle.style.setProperty('--particle-color', color);
-        particle.style.setProperty('--particle-glow', color);
-        particle.style.width = `${size}px`;
-        particle.style.height = `${14 + Math.random() * 14}px`;
-        particle.style.animationDelay = `${Math.random() * 120}ms`;
-
-        revealPackSparkles.appendChild(particle);
-        window.setTimeout(() => particle.remove(), 1100);
+        purchasingPackType = null;
+        updateShopAvailability();
     }
 }
 
