@@ -2,6 +2,7 @@ const {createHash} = require('node:crypto');
 const {HttpsError} = require('firebase-functions/v2/https');
 const {callable, buildFinanceCommon, readWallet} = require('./finance-common');
 const {eligiblePlayers} = require('./caderneta-purchases');
+const {hasCadernetaAccess} = require('./caderneta-access');
 
 const TEAM_REWARDS_DOC = 'caderneta-team-rewards';
 
@@ -32,16 +33,6 @@ function playerBelongsToClub(player, targetClub, clubs) {
         return [...playerKeys].some(key => clubKeys.has(key));
     });
     return resolvedClub?.id === targetClub.id;
-}
-
-function hasCadernetaAccess(user) {
-    const legacy = user.minigames?.caderneta;
-    const modern = user.miniGames;
-    const modernCaderneta = Array.isArray(modern) ? null : modern?.caderneta;
-    return user.permissoes?.caderneta === 'yes' ||
-        legacy === 'on' || legacy === true ||
-        modernCaderneta === true || modernCaderneta?.estado === true ||
-        (Array.isArray(modern) && modern.includes('caderneta'));
 }
 
 function commonLegacyTeamAmount(teamRewards) {

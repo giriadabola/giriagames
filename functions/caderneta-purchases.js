@@ -1,6 +1,7 @@
 const {randomInt} = require('node:crypto');
 const {callable, buildFinanceCommon} = require('./finance-common');
 const {operationHandler, amount, readWallet, fail} = require('./manager-purchases');
+const {hasCadernetaAccess} = require('./caderneta-access');
 
 // Same lore and weights as caderneta/pack-engine.js. Tests enforce parity.
 const PACK_ODDS = {
@@ -10,12 +11,6 @@ const PACK_ODDS = {
     lendaria: {comum: 5, raro: 15, epico: 40, lendario: 40},
 };
 const PACK_KEYS = {normal: 'comum', rara: 'raro', epica: 'epico', lendaria: 'lendario'};
-function hasCadernetaAccess(user) {
-    const legacy = user.minigames?.caderneta;
-    const modern = user.miniGames;
-    return legacy === 'on' || legacy === true || modern?.caderneta === true ||
-        modern?.caderneta?.estado === true || (Array.isArray(modern) && modern.includes('caderneta'));
-}
 function drawPlayers(players, packType, count, pick = randomInt) {
     const odds = PACK_ODDS[packType];
     if (!Object.hasOwn(PACK_ODDS, packType)) fail('Saqueta inválida.', 'invalid-argument');
@@ -67,7 +62,8 @@ function buildCadernetaPurchaseHandlers(deps) {
         return operationHandler(deps, gift ? 'claimCadernetaOffer' : 'purchaseCadernetaPack', gift ? 'offerId' : 'packType', async ctx => {
             const {tx, uid, user, userRef, target, timestamp, operationId} = ctx;
             // Uma oferta válida pode ser recebida mesmo sem a Caderneta ativada no perfil.
-            if (!gift && !hasCadernetaAccess(user)) fail('Sem acesso à Caderneta.', 'permission-denied');
+            const isRuler = user.estatuto === 'ruler';
+            if (!gift && !isRuler && !hasCadernetaAccess(user)) fail('Sem acesso à Caderneta.', 'permission-denied');
             let season = ctx.season;
             let packType = target;
             let count = 6;
@@ -83,20 +79,30 @@ function buildCadernetaPurchaseHandlers(deps) {
                 if (!Object.hasOwn(PACK_KEYS, packType)) fail('Saqueta inválida.', 'invalid-argument');
                 const settings = await tx.get(db.collection('settings').doc('mini-ggames'));
                 const config = settings.data()?.caderneta?.packPricing?.[PACK_KEYS[packType]];
-                price = amount(config?.price);
+                const rawPrice = config?.price;
+                price = amount(typeof rawPrice === 'string' && rawPrice.trim() ? Number(rawPrice) : rawPrice);
                 currency = config?.currency ?? 'gcoins';
                 if (!['gcoins', 'mini-gcoins'].includes(currency)) fail('Moeda inválida.');
-                const predictions = await tx.get(db.collection('palpites').where('userId', '==', uid));
-                const games = new Set(predictions.docs.map(d => d.data())
-                    .filter(p => compactSeason(p.temporada) === compactSeason(season) && p.jogoId)
-                    .map(p => p.jogoId));
-                if (games.size < 30) fail('São necessários 30 jogos palpitados nesta época.');
+                if (!isRuler) {
+                    const predictions = await tx.get(db.collection('palpites').where('userId', '==', uid));
+                    const games = new Set(predictions.docs.map(d => d.data())
+                        .filter(p => compactSeason(p.temporada) === compactSeason(season) && p.jogoId)
+                        .map(p => p.jogoId));
+                    if (games.size < 30) fail(`Precisas de 30 jogos palpitados nesta época. Tens ${games.size}.`);
+                }
+            }
+            const currencyLabel = currency === 'mini-gcoins' ? 'mini-gCoins' : 'gCoins';
+            let previousBalance = 0;
+            if (!gift) {
+                try { previousBalance = readWallet(user, season, currency); }
+                catch { fail(`Não foi possível validar o saldo de ${currencyLabel} desta época. Contacta a administração.`); }
+            }
+            if (previousBalance < price) {
+                fail(`Tens ${previousBalance.toLocaleString('pt-PT')} ${currencyLabel} e precisas de ${price.toLocaleString('pt-PT')} para comprar esta saqueta.`);
             }
             const seasons = await tx.get(db.collection('settings').doc('temporadas'));
             const baseSeason = [...(seasons.data()?.temporadas || [])].sort()[0] || '2025/2026';
             const players = eligiblePlayers(await tx.get(db.collection('jogadores')), season, baseSeason);
-            const previousBalance = gift ? 0 : readWallet(user, season, currency);
-            if (previousBalance < price) fail('Saldo insuficiente.');
             const newBalance = previousBalance - price;
             const drawnPlayers = drawPlayers(players, packType, count);
             // All reads are complete before wallet, offer, stickers, ledger and receipt writes.
