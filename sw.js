@@ -1,4 +1,4 @@
-const APP_SHELL_CACHE = 'gGames-shell-v24';
+const APP_SHELL_CACHE = 'gGames-shell-v25';
 const APP_SHELL_FILES = [
   './index.html',
   './1x.html',
@@ -13,6 +13,7 @@ const APP_SHELL_FILES = [
   './caderneta/caderneta.css',
   './caderneta/pack-offers.js',
   './caderneta/pack-engine.js',
+  './caderneta/sticker-inventory.js',
   './myteam.html',
   './myteam/myteam.js',
   './myteam/myteam.css',
