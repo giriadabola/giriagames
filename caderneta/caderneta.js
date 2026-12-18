@@ -1,17 +1,18 @@
 // caderneta/caderneta.js
-import { app, db, auth } from "../core/firebase.js";
+import { db, auth } from "../core/firebase.js";
 import { callFinance, readMiniBalance } from '../core/finance-client.js';
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
-import { doc, getDoc, collection, getDocs, query, where, updateDoc, addDoc, serverTimestamp, writeBatch, runTransaction } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+import { doc, getDoc, collection, getDocs, query, where, updateDoc, addDoc, serverTimestamp, writeBatch } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
 import { COUNTRY_NAME_TO_ISO, normalizeCountryName } from "./map-data.js";
 import { CONTINENT_MAP_PRESETS } from "./continent-presets.js";
 import { destroyVectorMap, renderContinentMap as mountContinentMap } from "./continent-map.js";
 import { buildNormalizedCadernetaPackPricing, getCadernetaPackDefinitionByType, getMiniGameCurrencyLabel } from "../core/mini-games-config.js";
-import { createStickerPayload, drawPackPlayers, VALID_CADERNETA_RARITIES } from "./pack-engine.js";
+import { VALID_CADERNETA_RARITIES } from "./pack-engine.js";
 import { CADERNETA_FREE_PACK_TYPE, CADERNETA_GIFT_OFFERS_COLLECTION, CADERNETA_GIFT_REDIRECT_PARAM } from "./pack-offers.js";
 import { fetchUniqueSeasons, getPlayerSeasonData, hasPlayerDataForSeason } from "../admin/js/player-season-helper.js";
 import { compactSeason, getLatestSeason, getSeasonData, mergeUserSeasonData } from "../core/user-season.js";
 import { claimCompletedCadernetaTeamRewards } from "./team-rewards.js";
+import { getPastedPlayerIds, loadUserStickerInventory, pasteUserSticker, stickerMatchesSeason } from './sticker-inventory.js';
 
 // App state
 let currentUser = null;
@@ -37,6 +38,8 @@ let isProcessingGiftQueue = false;
 let eligiblePlayers = [];
 let allPlayersCatalog = [];
 let userStickers = [];
+let inventoryRecoveryPending = false;
+let inventoryFromCache = false;
 let marketTradeStickers = [];
 let incomingTradeProposals = [];
 let outgoingTradeProposals = [];
@@ -113,6 +116,7 @@ const stickerSlotsGrid = document.getElementById('sticker-slots-grid');
 const inventoryGrid = document.getElementById('inventory-grid');
 const inventoryCountSpan = document.getElementById('inventory-count');
 const inventoryContextToggle = document.getElementById('inventory-context-toggle');
+const inventoryRecoveryStatus = document.getElementById('inventory-recovery-status');
 const worldMapContainer = document.getElementById('world-map');
 const continentMapContainer = document.getElementById('continent-map');
 const continentFocusKicker = document.getElementById('continent-focus-kicker');
@@ -419,9 +423,8 @@ async function maybeProcessGiftPackOffersFromRankings() {
         }
 
         // Quickly refresh user's stickers list without re-fetching all players, clubs, & countries
-        const qStickers = query(collection(db, 'caderneta'), where('userId', '==', currentUser.uid));
-        const stickersSnap = await getDocs(qStickers);
-        userStickers = stickersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+        await reloadUserStickers();
+        renderInventory();
 
         playNextGiftReveal();
     } catch (error) {
@@ -473,8 +476,7 @@ function normalizeSeasonValue(value = "") {
 }
 
 function stickerMatchesCurrentSeason(sticker) {
-    const stickerSeason = normalizeSeasonValue(sticker.temporada || sticker.temporadaKey || '');
-    return !stickerSeason || stickerSeason === currentSeason;
+    return stickerMatchesSeason(sticker, currentSeason);
 }
 
 function isShopUnlocked() {
@@ -560,7 +562,9 @@ async function loadTradeMarketData() {
 }
 
 function getStickerPlayer(sticker) {
-    return allPlayersCatalog.find((entry) => entry.id === sticker.idplayer) || null;
+    const player = allPlayersCatalog.find((entry) => entry.id === sticker.idplayer);
+    if (player) return {...player, clube: player.clube || sticker.clube || ''};
+    return {id: sticker.idplayer, nome: 'Jogador indisponível', clube: sticker.clube || ''};
 }
 
 function getTradableUserStickers() {
@@ -750,16 +754,17 @@ function createTradeProposalCard(proposal, incoming = false) {
 async function loadDatabaseData() {
     // 1. Get seasons & players for the most recent season
     const seasonsList = await fetchUniqueSeasons(db);
-    const mostRecentSeason = seasonsList[0] || '2025/2026';
+    const mostRecentSeason = currentSeasonLabel || seasonsList[0] || '2025/2026';
     const defaultBaseSeason = seasonsList[seasonsList.length - 1] || '2025/2026';
 
     const playersSnap = await getDocs(collection(db, 'jogadores'));
 
-    const seasonPlayersDocs = playersSnap.docs.filter(docSnap => 
+    const seasonPlayerIds = new Set(playersSnap.docs.filter(docSnap =>
         hasPlayerDataForSeason(docSnap.data(), mostRecentSeason, defaultBaseSeason)
-    );
+    ).map(docSnap => docSnap.id));
 
-    allPlayersCatalog = seasonPlayersDocs.map(docSnap => {
+    // O catálogo também identifica cromos em inventário de jogadores que saíram do álbum.
+    allPlayersCatalog = playersSnap.docs.map(docSnap => {
         const sData = getPlayerSeasonData(docSnap.data(), mostRecentSeason) || {};
         return {
             ...sData,
@@ -769,6 +774,7 @@ async function loadDatabaseData() {
 
     // Only use explicit caderneta configuration for the most recent season.
     eligiblePlayers = allPlayersCatalog.filter((player) => {
+        if (!seasonPlayerIds.has(player.id)) return false;
         if (player.miniGames?.caderneta?.estado !== true) return false;
         const rarity = player.miniGames?.caderneta?.casta || 'comum';
         return VALID_CADERNETA_RARITIES.has(rarity);
@@ -783,15 +789,20 @@ async function loadDatabaseData() {
     clubsList = clubsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 
     // 4. Load user stickers from firebase
-    const qStickers = query(collection(db, 'caderneta'), where('userId', '==', currentUser.uid));
-    const stickersSnap = await getDocs(qStickers);
-    userStickers = stickersSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+    await reloadUserStickers();
 
     // Render stats on continent cards
     renderContinentStats();
     if (currentView === 'world') {
         renderWorldMap();
     }
+}
+
+async function reloadUserStickers() {
+    const inventory = await loadUserStickerInventory(db, currentUser.uid, currentSeason);
+    userStickers = inventory.stickers;
+    inventoryRecoveryPending = inventory.recoveryPending;
+    inventoryFromCache = inventory.fromCache;
 }
 
 // Calculate and render progress stats per continent
@@ -902,7 +913,13 @@ function setupEventListeners() {
         }
 
         revealModal.classList.remove('active');
-        await loadDatabaseData();
+        try {
+            await loadDatabaseData();
+            updateNavigation();
+        } catch (error) {
+            console.error('Erro ao atualizar o inventário depois de abrir a saqueta:', error);
+            alert('Não foi possível atualizar o inventário. Recarrega a página para voltares a ver os teus cromos.');
+        }
     });
 
     if (inventoryContextToggle) {
@@ -1351,6 +1368,7 @@ function hasAvailableClubs(countryId) {
 
 function renderContinentStats() {
     const conts = ["Europa", "América Sul", "América Norte", "África", "Ásia", "Oceania"];
+    const pastedPlayerIds = getPastedPlayerIds(userStickers, currentSeason);
     conts.forEach(continentName => {
         const countryIds = countriesList
             .filter(c => continentMatches(c.continente, continentName))
@@ -1367,14 +1385,11 @@ function renderContinentStats() {
             const resolvedClub = getPlayerClub(player);
             return resolvedClub && clubIds.includes(resolvedClub.id);
         });
-        const pastedStickers = userStickers.filter(s => {
-            const player = players.find(p => p.id === s.idplayer);
-            return player && s.Nacaderneta === true;
-        });
+        const pastedCount = players.filter(player => pastedPlayerIds.has(player.id)).length;
 
         const statsEl = document.getElementById(getContinentStatsId(continentName));
         if (statsEl) {
-            statsEl.textContent = `${pastedStickers.length}/${players.length} Cromos`;
+            statsEl.textContent = `${pastedCount}/${players.length} Cromos`;
         }
     });
 }
@@ -1382,6 +1397,7 @@ function renderContinentStats() {
 function buildContinentStatsSummary() {
     const summary = {};
     const conts = ["Europa", "América Sul", "América Norte", "África", "Ásia", "Oceania"];
+    const pastedPlayerIds = getPastedPlayerIds(userStickers, currentSeason);
 
     conts.forEach(continentName => {
         const countryIds = countriesList
@@ -1399,10 +1415,7 @@ function buildContinentStatsSummary() {
             const resolvedClub = getPlayerClub(player);
             return resolvedClub && clubIds.includes(resolvedClub.id);
         });
-        const collected = userStickers.filter(s => {
-            const player = players.find(p => p.id === s.idplayer);
-            return player && s.Nacaderneta === true;
-        }).length;
+        const collected = players.filter(player => pastedPlayerIds.has(player.id)).length;
 
         summary[getContinentKey(continentName)] = {
             total: players.length,
@@ -2020,7 +2033,8 @@ function getPositionClass(position = '') {
 }
 
 function createStickerCardMarkup(player, casta, variant = 'inventory') {
-    const cardClass = casta.toLowerCase();
+    const rarity = String(casta || '').toLowerCase();
+    const cardClass = VALID_CADERNETA_RARITIES.has(rarity) ? rarity : 'comum';
     const meta = getStickerMeta(player);
     const variantClass = variant === 'reveal' ? 'cromo-card--inventory cromo-card--showcase' : (variant === 'album' ? 'cromo-card--album' : 'cromo-card--inventory');
     const rarityBadgeMarkup = variant === 'reveal'
@@ -2103,26 +2117,35 @@ function createRevealStickerHTML(player, rarity) {
 // Render user's inventory (Nacaderneta === false)
 function renderInventory() {
     inventoryGrid.innerHTML = '';
+    if (inventoryRecoveryStatus) {
+        const status = inventoryFromCache
+            ? 'A ligação ao servidor está indisponível. O inventário pode estar desatualizado.'
+            : inventoryRecoveryPending
+                ? 'Ainda não foi possível recuperar todos os cromos repetidos. Recarrega a página para tentar novamente.'
+                : '';
+        inventoryRecoveryStatus.textContent = status;
+        inventoryRecoveryStatus.classList.toggle('hidden', !status);
+    }
     const context = getInventoryFilterContext();
     updateInventoryToggle(context);
+    const pastedPlayerIds = getPastedPlayerIds(userStickers, currentSeason);
+    const eligiblePlayerIds = new Set(eligiblePlayers.map(player => player.id));
 
     // Filter stickers that are NOT pasted in the album and match the current season
-    const availableStickers = userStickers
-        .filter((sticker) => sticker.Nacaderneta !== true)
-        .filter(stickerMatchesCurrentSeason)
+    const unpastedStickers = userStickers.filter(sticker => sticker.Nacaderneta !== true);
+    const currentSeasonStickers = unpastedStickers
+        .filter(stickerMatchesCurrentSeason);
+    const availableStickers = currentSeasonStickers
         .filter((sticker) => {
             if (!inventoryContextFilterEnabled || !context) return true;
 
-            const player = allPlayersCatalog.find((entry) => entry.id === sticker.idplayer);
-            if (!player) return false;
-
-            return stickerMatchesInventoryContext(player, context);
+            return stickerMatchesInventoryContext(getStickerPlayer(sticker), context);
         });
 
     // Sort available stickers by player position (Guarda-redes -> Defesa -> Médio -> Avançado)
     availableStickers.sort((leftSticker, rightSticker) => {
-        const playerLeft = allPlayersCatalog.find((entry) => entry.id === leftSticker.idplayer);
-        const playerRight = allPlayersCatalog.find((entry) => entry.id === rightSticker.idplayer);
+        const playerLeft = getStickerPlayer(leftSticker);
+        const playerRight = getStickerPlayer(rightSticker);
         const prioLeft = playerLeft ? getPositionPriority(playerLeft.posicao) : 99;
         const prioRight = playerRight ? getPositionPriority(playerRight.posicao) : 99;
         if (prioLeft !== prioRight) return prioLeft - prioRight;
@@ -2137,26 +2160,41 @@ function renderInventory() {
     inventoryCountSpan.textContent = availableStickers.length;
 
     if (availableStickers.length === 0) {
+        const previousSeasonCount = unpastedStickers.length - currentSeasonStickers.length;
+        let emptyMessage = 'Inventário vazio. Compra saquetas na loja para obteres cromos!';
+        if (inventoryFromCache) {
+            emptyMessage = 'Não foi possível confirmar o inventário. Recarrega a página quando tiveres ligação.';
+        } else if (inventoryContextFilterEnabled && context) {
+            emptyMessage = `Não tens cromos no inventário do ${context.type === 'club' ? 'clube' : 'país'} selecionado.`;
+        } else if (previousSeasonCount > 0) {
+            emptyMessage = `Não tens cromos por colar nesta época. Tens ${previousSeasonCount} de outras épocas.`;
+        }
         inventoryGrid.innerHTML = `
             <div style="display:flex; align-items:center; justify-content:center; width:100%; color:var(--text-secondary); font-size:13px;">
-                ${inventoryContextFilterEnabled && context
-                    ? `Nao tens cromos do ${context.type === 'club' ? 'clube' : 'pais'} selecionado no inventario.`
-                    : 'Inventario vazio. Compra saquetas na loja para obteres cromos!'}
+                ${emptyMessage}
             </div>
         `;
         return;
     }
 
     availableStickers.forEach(sticker => {
-        const player = allPlayersCatalog.find((entry) => entry.id === sticker.idplayer);
-        if (player) {
-            const wrapper = document.createElement('div');
-            wrapper.className = 'cromo-wrapper is-pasteable';
+        const player = getStickerPlayer(sticker);
+        const isRepeated = pastedPlayerIds.has(player.id);
+        const canPaste = !isRepeated && eligiblePlayerIds.has(player.id) && Boolean(getPlayerClub(player));
+        const item = document.createElement('div');
+        item.className = 'inventory-sticker-item';
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'cromo-wrapper';
+        wrapper.innerHTML = createStickerHTML(player, sticker.casta);
+        item.appendChild(wrapper);
+
+        if (canPaste) {
+            wrapper.classList.add('is-pasteable');
             wrapper.draggable = true;
             wrapper.tabIndex = 0;
             wrapper.setAttribute('role', 'button');
             wrapper.setAttribute('aria-label', `Colar o cromo de ${player.nome}`);
-            wrapper.innerHTML = createStickerHTML(player, sticker.casta);
             let suppressClickAfterDrag = false;
 
             wrapper.addEventListener('click', async () => {
@@ -2184,9 +2222,14 @@ function renderInventory() {
                 if (draggingCard) draggingCard.classList.remove('dragging');
                 window.setTimeout(() => { suppressClickAfterDrag = false; }, 500);
             });
-
-            inventoryGrid.appendChild(wrapper);
+        } else {
+            const status = document.createElement('span');
+            status.className = 'inventory-sticker-status';
+            status.textContent = isRepeated ? 'Repetido' : 'Sem posição no álbum';
+            wrapper.title = isRepeated ? 'Já tens este jogador colado. Podes guardar este cromo para troca.' : status.textContent;
+            item.appendChild(status);
         }
+        inventoryGrid.appendChild(item);
     });
 }
 
@@ -2209,6 +2252,7 @@ async function pasteAvailableStickerToSlot(playerId, slotEl) {
 }
 
 async function pasteInventorySticker(sticker, player) {
+    if (getPastedPlayerIds(userStickers, currentSeason).has(player.id)) return;
     const club = getPlayerClub(player);
     const country = getClubCountry(club);
     if (!club || !country) {
@@ -2240,6 +2284,7 @@ async function pasteInventorySticker(sticker, player) {
 async function pasteSticker(playerId, slotEl, stickerId = null) {
     if (!slotEl || slotEl.dataset.playerId !== playerId) return;
     if (pendingStickerPasteIds.has(playerId)) return;
+    if (getPastedPlayerIds(userStickers, currentSeason).has(playerId)) return;
 
     const stickerDoc = findAvailableStickerForPlayer(playerId, stickerId);
     if (!stickerDoc) {
@@ -2251,19 +2296,20 @@ async function pasteSticker(playerId, slotEl, stickerId = null) {
     let awardedTeamRewards = [];
     showLoader();
     try {
-        // Set Nacaderneta = true
-        await updateDoc(doc(db, 'caderneta', stickerDoc.id), {
-            Nacaderneta: true
-        });
-
-        // Local state update
-        stickerDoc.Nacaderneta = true;
-        logUserAction(`Colou cromo no álbum da Caderneta`);
-        
-        // Re-render
+        const result = await pasteUserSticker(db, currentUser.uid, playerId, stickerDoc.id, currentSeason);
+        userStickers = userStickers.filter(sticker => sticker.idplayer !== playerId).concat(result.stickers);
         renderAlbumPage();
         renderInventory();
         renderContinentStats();
+
+        if (result.status !== 'pasted') {
+            alert(result.status === 'already-pasted'
+                ? 'Este jogador já está colado no álbum. O cromo repetido fica no inventário.'
+                : 'Este cromo já não está disponível no inventário.');
+            return;
+        }
+
+        logUserAction('Colou cromo no álbum da Caderneta');
 
         const player = eligiblePlayers.find(entry => entry.id === playerId);
         const club = getPlayerClub(player);
