@@ -1,4 +1,4 @@
-const APP_SHELL_CACHE = 'gGames-shell-v25';
+const APP_SHELL_CACHE = 'gGames-shell-v26';
 const APP_SHELL_FILES = [
   './index.html',
   './1x.html',
@@ -13,6 +13,7 @@ const APP_SHELL_FILES = [
   './caderneta/caderneta.css',
   './caderneta/pack-offers.js',
   './caderneta/pack-engine.js',
+  './caderneta/pack-reveal.js',
   './caderneta/sticker-inventory.js',
   './myteam.html',
   './myteam/myteam.js',
@@ -23,6 +24,7 @@ const APP_SHELL_FILES = [
   './core/profile-menu-badge.js',
   './core/top-bar-component.js',
   './core/firebase.js',
+  './core/finance-client.js',
   './core/player-season.js',
   './core/pwa/register-pwa.js',
   './core/pwa/loading-watchdog.js',
