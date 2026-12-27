@@ -359,6 +359,7 @@
                         <th class="sortable" data-column="pontos">Pontos</th>
                         <th class="sortable" data-column="gcoins">GCoins</th>
                         <th class="sortable" data-column="whowins">WhoWins</th>
+                        <th class="sortable" data-column="arena" title="Arena WhoWins na época actual">Arena WhoWins</th>
                         <th class="sortable" data-column="divida">Dívida</th>
                         <th class="sortable" data-column="jogadores">Jogadores</th>
                         <th class="sortable" data-column="ultimoacesso">Último Acesso</th>
@@ -600,19 +601,49 @@
     import { collection, getDocs, doc, getDoc, query, where, orderBy, updateDoc, onSnapshot, writeBatch, deleteField, setDoc } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
     import { CADERNETA_PACK_DEFINITIONS, MINI_GAME_CURRENCY_OPTIONS, buildNormalizedCadernetaPackPricing } from '../core/mini-games-config.js';
     import { getLatestSeason, getSeasonData, mergeUserSeasonData } from '../core/user-season.js';
+    import { getPlayerSeasonData } from '../core/player-season.js';
     import { callFinance } from '../core/finance-client.js';
     import { createMovementCurrencyTabs } from './js/movement-currency-tabs.js';
     import { createCadernetaTeamRewardEditor } from './js/caderneta-team-rewards.js';
 
-    let allUsersData = [], playerCounts = {}, debtTotals = {};
+    let allUsersData = [], playerCounts = {}, debtTotals = {}, whowinsArenaThresholds = [];
     let currentSort = { column: 'pontos', direction: 'desc' };
     let currentFilter = 'active', currentSeason = null, currentSeasonLabel = null;
     let changesMap = new Map(), isInitialLoadComplete = false;
     let changeLog = [], newChangesCount = 0;
     const movementTabs = createMovementCurrencyTabs();
-    const fieldNames = { pontos: 'Pontos', gcoins: 'GCoins', whowins: 'WhoWins', divida: 'Dívida', jogadores: 'Jogadores' };
+    const fieldNames = { pontos: 'Pontos', gcoins: 'GCoins', whowins: 'WhoWins', arena: 'Arena WhoWins', divida: 'Dívida', jogadores: 'Jogadores' };
 
     async function fetchCurrentSeason() { if (currentSeason) return currentSeason; currentSeasonLabel = await getLatestSeason(db); currentSeason = currentSeasonLabel.replace(/\//g, ''); return currentSeason; }
+    async function fetchWhowinsArenaThresholds() {
+        try {
+            const arenaSnapshot = await getDoc(doc(db, 'paineis', 'paineis arena'));
+            const arenaData = arenaSnapshot.exists() ? arenaSnapshot.data() : {};
+            whowinsArenaThresholds = Object.entries(arenaData)
+                .map(([name, data]) => ({ name, fama: Number(data?.fama) }))
+                .filter((arena) => Number.isFinite(arena.fama))
+                .sort((left, right) => left.fama - right.fama);
+        } catch (error) {
+            whowinsArenaThresholds = [];
+            console.error('Erro ao carregar as arenas WhoWins:', error);
+        }
+    }
+
+    function getWhowinsArenaNumber(userData) {
+        if (whowinsArenaThresholds.length === 0) return null;
+        const fameValue = Number(userData?.fame || 0);
+        const userFame = Number.isFinite(fameValue) ? fameValue : 0;
+        let currentArena = whowinsArenaThresholds[0];
+        for (let index = whowinsArenaThresholds.length - 1; index >= 0; index -= 1) {
+            if (userFame >= whowinsArenaThresholds[index].fama) {
+                currentArena = whowinsArenaThresholds[index];
+                break;
+            }
+        }
+        const arenaNumber = String(currentArena.name).match(/\d+/);
+        return arenaNumber ? Number(arenaNumber[0]) : null;
+    }
+
     async function handleRecalculateBalance(userId) {
         const button = document.getElementById('recalculate-button');
         button.disabled = true;
@@ -629,7 +660,32 @@
         }
     }
     function formatFirebaseTimestamp(timestampObject) { if (!timestampObject || typeof timestampObject.toDate !== 'function') return 'Nunca'; try { const dateObj = timestampObject.toDate(); const day = String(dateObj.getDate()).padStart(2, '0'); const month = String(dateObj.getMonth() + 1).padStart(2, '0'); const year = dateObj.getFullYear(); const hours = String(dateObj.getHours()).padStart(2, '0'); const minutes = String(dateObj.getMinutes()).padStart(2, '0'); return `${day}/${month}/${year}, ${hours}h${minutes}`; } catch (error) { return 'Data Inválida'; } }
-    function renderTable(users) { const tableBody = document.getElementById('users-table-body'); tableBody.innerHTML = ''; users.forEach(user => { const row = document.createElement('tr'); row.setAttribute('data-userid', user.id); row.setAttribute('data-username', user.displayName); const userChanges = changesMap.get(user.id) || {}; row.innerHTML = `<td>${user.displayName}</td><td>${user.tatica}</td><td class="${userChanges.pontos ? 'highlight-update' : ''}">${user.pontos}</td><td class="${userChanges.gcoins ? 'highlight-update' : ''}">${user.gcoins}</td><td class="${userChanges.whowins ? 'highlight-update' : ''}">${user.whowins}</td><td class="${userChanges.divida ? 'highlight-update' : ''}">${user.divida}</td><td class="${userChanges.jogadores ? 'highlight-update' : ''}">${user.jogadores}</td><td>${user.ultimoacesso}</td>`; tableBody.appendChild(row); }); addEventListenersToRows(); document.querySelectorAll('.highlight-update').forEach(cell => { setTimeout(() => { cell.classList.remove('highlight-update'); }, 2500); }); changesMap.clear(); }
+    function renderTable(users) {
+        const tableBody = document.getElementById('users-table-body');
+        tableBody.innerHTML = '';
+        users.forEach((user) => {
+            const row = document.createElement('tr');
+            row.setAttribute('data-userid', user.id);
+            row.setAttribute('data-username', user.displayName);
+            const userChanges = changesMap.get(user.id) || {};
+            row.innerHTML = '<td>' + user.displayName + '</td>'
+                + '<td>' + user.tatica + '</td>'
+                + '<td class="' + (userChanges.pontos ? 'highlight-update' : '') + '">' + user.pontos + '</td>'
+                + '<td class="' + (userChanges.gcoins ? 'highlight-update' : '') + '">' + user.gcoins + '</td>'
+                + '<td class="' + (userChanges.whowins ? 'highlight-update' : '') + '">' + user.whowins + '</td>'
+                + '<td class="' + (userChanges.arena ? 'highlight-update' : '') + '">' + (user.arena ?? '—') + '</td>'
+                + '<td class="' + (userChanges.divida ? 'highlight-update' : '') + '">' + user.divida + '</td>'
+                + '<td class="' + (userChanges.jogadores ? 'highlight-update' : '') + '">' + user.jogadores + '</td>'
+                + '<td>' + user.ultimoacesso + '</td>';
+            tableBody.appendChild(row);
+        });
+        addEventListenersToRows();
+        document.querySelectorAll('.highlight-update').forEach((cell) => {
+            setTimeout(() => cell.classList.remove('highlight-update'), 2500);
+        });
+        changesMap.clear();
+    }
+
     // Versão sazonal: os campos de época são lidos dentro de users/{uid}/{época}.
     function processAndRenderUsers(usersSnapshot) {
         const statusMessage = document.getElementById('status-message');
@@ -657,6 +713,7 @@
                 pontos: userData.Pontos || 0,
                 gcoins: userData.GCoins || 0,
                 whowins: userData.whowinsgCoins || 0,
+                arena: getWhowinsArenaNumber(userData),
                 divida: debtTotals[userDoc.id] || 0,
                 jogadores: playerCounts[userDoc.id] || 0,
                 ultimoacesso: formatFirebaseTimestamp(userData.ultimoacesso),
@@ -1067,13 +1124,31 @@
         }
     }
 
+    function countPlayersByCurrentSeason(playersSnapshot) {
+        const counts = {};
+        playersSnapshot.forEach((playerDoc) => {
+            const player = getPlayerSeasonData({ ...playerDoc.data(), id: playerDoc.id }, currentSeasonLabel);
+            const ownerId = player?.compradopor;
+            if (ownerId) counts[ownerId] = (counts[ownerId] || 0) + 1;
+        });
+        return counts;
+    }
+
     async function initializeRealtimeListeners() {
         const statusMessage = document.getElementById('status-message');
         try {
             await fetchCurrentSeason();
+            await fetchWhowinsArenaThresholds();
             const processFirstSnapshot = (snapshot) => { processAndRenderUsers(snapshot); if (!isInitialLoadComplete) { setTimeout(() => { isInitialLoadComplete = true; }, 1000); }};
             onSnapshot(query(collection(db, "users")), processFirstSnapshot, (error) => { console.error("Erro no listener de 'users':", error); statusMessage.textContent = `Erro de conexão.`; });
-            onSnapshot(query(collection(db, "jogadores")), (playersSnapshot) => { const newPlayerCounts = {}; playersSnapshot.forEach(playerDoc => { const buyerId = playerDoc.data().compradopor; if (buyerId) newPlayerCounts[buyerId] = (newPlayerCounts[buyerId] || 0) + 1; }); playerCounts = newPlayerCounts; getDocs(collection(db, "users")).then(processAndRenderUsers); });
+            onSnapshot(
+                query(collection(db, 'jogadores')),
+                (playersSnapshot) => {
+                    playerCounts = countPlayersByCurrentSeason(playersSnapshot);
+                    getDocs(collection(db, 'users')).then(processAndRenderUsers);
+                },
+                (error) => console.error('Erro ao carregar jogadores da época actual:', error)
+            );
             const debtQuery = query(collection(db, "movimentos"), where("estado", "==", "Por Pagar"), where("temporada", "==", currentSeason));
             onSnapshot(debtQuery, (debtSnapshot) => { const newDebtTotals = {}; debtSnapshot.forEach(debtDoc => { const debtData = debtDoc.data(); const userId = debtData.userId; const debtAmount = debtData.valorTotalAPagar || 0; if (userId) newDebtTotals[userId] = (newDebtTotals[userId] || 0) + debtAmount; }); debtTotals = newDebtTotals; getDocs(collection(db, "users")).then(processAndRenderUsers); });
             document.querySelectorAll('thead th.sortable').forEach(th => { th.addEventListener('click', () => sortTable(th.dataset.column)); });

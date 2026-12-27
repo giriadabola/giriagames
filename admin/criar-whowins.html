@@ -160,6 +160,7 @@
         import { collection, addDoc, getDocs, query, where, doc, getDoc, updateDoc, setDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
         import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
         import { fetchUniqueSeasons } from './js/player-season-helper.js';
+        import { addWhowinsGameToDuplicateIndex, buildWhowinsDuplicateIndex, isWhowinsGameDuplicate } from './js/whowins-game-duplicates.js';
 
         // BOA PRÁTICA: Encapsula toda a lógica dentro deste evento para garantir que o HTML está pronto.
         document.addEventListener('DOMContentLoaded', async () => {
@@ -577,7 +578,8 @@
             const confirmCreateBtn = document.getElementById('confirm-create-btn');
             const resultsDiv = document.getElementById('multi-add-results');
             let validGamesToCreate = [];
-            multiAddBtn.addEventListener('click', (e) => { e.preventDefault(); multiAddModal.style.display = 'flex'; resultsDiv.innerHTML = ''; confirmCreateBtn.style.display = 'none'; document.getElementById('multi-add-textarea').value = ''; });
+            let invalidGamesToCreate = [];
+            multiAddBtn.addEventListener('click', (e) => { e.preventDefault(); multiAddModal.style.display = 'flex'; resultsDiv.innerHTML = ''; confirmCreateBtn.style.display = 'none'; validGamesToCreate = []; invalidGamesToCreate = []; document.getElementById('multi-add-textarea').value = ''; });
             closeMultiAddModalBtn.addEventListener('click', () => { multiAddModal.style.display = 'none'; });
             multiAddModal.addEventListener('click', (e) => { if (e.target === multiAddModal) multiAddModal.style.display = 'none'; });
             analyzeBtn.addEventListener('click', async () => {
@@ -589,6 +591,7 @@
                     return;
                 }
                 validGamesToCreate = [];
+                invalidGamesToCreate = [];
                 confirmCreateBtn.style.display = 'none';
                 analyzeBtn.disabled = true;
                 analyzeBtn.textContent = 'Analisando...';
@@ -597,6 +600,7 @@
                     const parsedGames = parseGamesFromText(text, temporada, document.getElementById('multi-data-jogos').value);
                     const { validGames, invalidGames } = await processAndValidateGames(parsedGames, temporada, ronda);
                     validGamesToCreate = validGames;
+                    invalidGamesToCreate = invalidGames;
                     displayAnalysisResults(validGames, invalidGames);
                     if (validGames.length > 0) {
                         confirmCreateBtn.style.display = 'block';
@@ -613,22 +617,55 @@
                 }
             });
             confirmCreateBtn.addEventListener('click', async () => {
-                if (validGamesToCreate.length === 0) { alert("Não há jogos válidos para criar."); return; }
+                if (validGamesToCreate.length === 0) { alert('Não há jogos válidos para criar.'); return; }
                 confirmCreateBtn.disabled = true;
-                confirmCreateBtn.textContent = `Criando ${validGamesToCreate.length} jogos...`;
+                confirmCreateBtn.textContent = 'A confirmar jogos...';
                 try {
+                    const temporada = validGamesToCreate[0].temporada;
+                    const existingSnapshot = await getDocs(query(collection(db, 'whowinsJogos'), where('temporada', '==', temporada)));
+                    const duplicateIndex = buildWhowinsDuplicateIndex(existingSnapshot.docs);
+                    const gamesToCreate = [];
+                    const duplicateGames = [];
+                    validGamesToCreate.forEach((gameData) => {
+                        if (isWhowinsGameDuplicate(gameData, duplicateIndex)) {
+                            duplicateGames.push({ ...gameData, error: 'Jogo duplicado. Já existe na base de dados na mesma data.' });
+                            return;
+                        }
+                        gamesToCreate.push(gameData);
+                        addWhowinsGameToDuplicateIndex(gameData, duplicateIndex);
+                    });
+                    validGamesToCreate = gamesToCreate;
+                    if (duplicateGames.length > 0) {
+                        invalidGamesToCreate.push(...duplicateGames);
+                        displayAnalysisResults(validGamesToCreate, invalidGamesToCreate);
+                    }
+                    if (validGamesToCreate.length === 0) {
+                        confirmCreateBtn.style.display = 'none';
+                        alert('Nenhum jogo foi criado: todos já existem para a mesma data.');
+                        return;
+                    }
+                    confirmCreateBtn.textContent = 'A criar ' + validGamesToCreate.length + ' jogos...';
                     const batch = writeBatch(db);
-                    validGamesToCreate.forEach(gameData => {
+                    validGamesToCreate.forEach((gameData) => {
                         const newGameRef = doc(collection(db, 'whowinsJogos'));
                         batch.set(newGameRef, gameData);
                     });
                     await batch.commit();
-                    alert(`${validGamesToCreate.length} jogos criados com sucesso!`);
+                    const createdCount = validGamesToCreate.length;
+                    const duplicateMessage = duplicateGames.length > 0 ? ' ' + duplicateGames.length + ' duplicado(s) ignorado(s).' : '';
+                    alert(createdCount + ' jogos criados com sucesso!' + duplicateMessage);
                     multiAddModal.style.display = 'none';
                 } catch (error) {
-                    console.error("Erro ao criar jogos em massa:", error);
-                    alert("Ocorreu um erro ao criar os jogos. Por favor, tente novamente.");
-                } finally { confirmCreateBtn.disabled = false; }
+                    console.error('Erro ao criar jogos em massa:', error);
+                    alert('Ocorreu um erro ao criar os jogos. Por favor, tente novamente.');
+                } finally {
+                    confirmCreateBtn.disabled = false;
+                    if (validGamesToCreate.length > 0) {
+                        confirmCreateBtn.textContent = 'Confirmar e Criar ' + validGamesToCreate.length + ' Jogos';
+                    } else {
+                        confirmCreateBtn.style.display = 'none';
+                    }
+                }
             });
 
             function parseGamesFromText(text, temporada, fallbackDate = '') {
@@ -662,21 +699,104 @@
                 }
                 return games;
             }
-            async function processAndValidateGames(parsedGames, temporada, ronda) { const validGames = []; const invalidGames = []; const clubCache = new Map(); const competitionCache = new Map(); const existingGamesQuery = query(collection(db, 'whowinsJogos'), where('temporada', '==', temporada)); const existingGamesSnapshot = await getDocs(existingGamesQuery); const existingGameNames = new Set(existingGamesSnapshot.docs.map(doc => doc.data().nomeJogo)); const batchGameNames = new Set(); async function getClubData(name) {
-                const searchName = String(name || '').trim();
-                if (clubCache.has(searchName)) return clubCache.get(searchName);
-                for (const field of ['nome', 'nome_en']) {
-                    const clubQuery = query(collection(db, 'clubes'), where(field, '==', searchName));
-                    const snapshot = await getDocs(clubQuery);
-                    if (!snapshot.empty) {
-                        const data = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() };
-                        clubCache.set(searchName, data);
-                        return data;
+            async function processAndValidateGames(parsedGames, temporada, ronda) {
+                const validGames = [];
+                const invalidGames = [];
+                const clubCache = new Map();
+                const competitionCache = new Map();
+                const existingGamesQuery = query(collection(db, 'whowinsJogos'), where('temporada', '==', temporada));
+                const existingGamesSnapshot = await getDocs(existingGamesQuery);
+                const existingDuplicateIndex = buildWhowinsDuplicateIndex(existingGamesSnapshot.docs);
+                const batchDuplicateIndex = new Set(existingDuplicateIndex);
+
+                async function getClubData(name) {
+                    const searchName = String(name || '').trim();
+                    if (clubCache.has(searchName)) return clubCache.get(searchName);
+                    for (const field of ['nome', 'nome_en']) {
+                        const clubQuery = query(collection(db, 'clubes'), where(field, '==', searchName));
+                        const snapshot = await getDocs(clubQuery);
+                        if (!snapshot.empty) {
+                            const data = { id: snapshot.docs[0].id, ...snapshot.docs[0].data() };
+                            clubCache.set(searchName, data);
+                            return data;
+                        }
                     }
+                    clubCache.set(searchName, null);
+                    return null;
                 }
-                clubCache.set(searchName, null);
-                return null;
-            } async function getCompetitionData(id) { if (competitionCache.has(id)) return competitionCache.get(id); const docRef = doc(db, 'competicoes', id); const docSnap = await getDoc(docRef); if (!docSnap.exists()) { competitionCache.set(id, null); return null; } const data = { id: docSnap.id, ...docSnap.data() }; competitionCache.set(id, data); return data; } for (const game of parsedGames) { const { dataJogoStr, equipaCasa, equipaFora } = game; const homeClub = await getClubData(equipaCasa); if (!homeClub) { invalidGames.push({ ...game, error: `Equipa da casa "${equipaCasa}" não encontrada.` }); continue; } const awayClub = await getClubData(equipaFora); if (!awayClub) { invalidGames.push({ ...game, error: `Equipa de fora "${equipaFora}" não encontrada.` }); continue; } if (!homeClub.competicaoId) { invalidGames.push({ ...game, error: `Equipa "${equipaCasa}" não tem competição associada.` }); continue; } const competition = await getCompetitionData(homeClub.competicaoId); if (!competition) { invalidGames.push({ ...game, error: `Competição ID "${homeClub.competicaoId}" não encontrada.` }); continue; } const dataJogo = new Date(dataJogoStr); const nomeCasa = homeClub.nome || homeClub.nome_en || equipaCasa; const nomeFora = awayClub.nome || awayClub.nome_en || equipaFora; const nomeJogo = `${nomeCasa} x ${nomeFora} - ${dataJogo.toLocaleDateString('pt-PT')}`; if (existingGameNames.has(nomeJogo)) { invalidGames.push({ ...game, error: `Jogo duplicado. Já existe na base de dados.` }); continue; } if (batchGameNames.has(nomeJogo)) { invalidGames.push({ ...game, error: `Jogo duplicado no texto que colou.` }); continue; } const fimIntervalo = new Date(dataJogo.getTime() - (60 * 60 * 1000)); batchGameNames.add(nomeJogo); validGames.push({ equipaCasaId: homeClub.id, equipaCasa: nomeCasa, equipaForaId: awayClub.id, equipaFora: nomeFora, competicaoId: competition.id, competicao: competition.nome, arena: competition.arena || '', dataJogo, inicioIntervalo: new Date(), fimIntervalo, anexado: "whowins", nomeJogo, ronda, temporada, dataCriacao: new Date(), timestamp: Date.now(), userId: currentUser.uid }); } return { validGames, invalidGames }; }
+
+                async function getCompetitionData(id) {
+                    if (competitionCache.has(id)) return competitionCache.get(id);
+                    const competitionSnapshot = await getDoc(doc(db, 'competicoes', id));
+                    if (!competitionSnapshot.exists()) {
+                        competitionCache.set(id, null);
+                        return null;
+                    }
+                    const competition = { id: competitionSnapshot.id, ...competitionSnapshot.data() };
+                    competitionCache.set(id, competition);
+                    return competition;
+                }
+
+                for (const game of parsedGames) {
+                    const { dataJogoStr, equipaCasa, equipaFora } = game;
+                    const homeClub = await getClubData(equipaCasa);
+                    if (!homeClub) {
+                        invalidGames.push({ ...game, error: 'Equipa da casa "' + equipaCasa + '" não encontrada.' });
+                        continue;
+                    }
+                    const awayClub = await getClubData(equipaFora);
+                    if (!awayClub) {
+                        invalidGames.push({ ...game, error: 'Equipa de fora "' + equipaFora + '" não encontrada.' });
+                        continue;
+                    }
+                    if (!homeClub.competicaoId) {
+                        invalidGames.push({ ...game, error: 'Equipa "' + equipaCasa + '" não tem competição associada.' });
+                        continue;
+                    }
+                    const competition = await getCompetitionData(homeClub.competicaoId);
+                    if (!competition) {
+                        invalidGames.push({ ...game, error: 'Competição ID "' + homeClub.competicaoId + '" não encontrada.' });
+                        continue;
+                    }
+
+                    const dataJogo = new Date(dataJogoStr);
+                    const nomeCasa = homeClub.nome || homeClub.nome_en || equipaCasa;
+                    const nomeFora = awayClub.nome || awayClub.nome_en || equipaFora;
+                    const nomeJogo = nomeCasa + ' x ' + nomeFora + ' - ' + dataJogo.toLocaleDateString('pt-PT');
+                    const fimIntervalo = new Date(dataJogo.getTime() - (60 * 60 * 1000));
+                    const gameData = {
+                        equipaCasaId: homeClub.id,
+                        equipaCasa: nomeCasa,
+                        equipaForaId: awayClub.id,
+                        equipaFora: nomeFora,
+                        competicaoId: competition.id,
+                        competicao: competition.nome,
+                        arena: competition.arena || '',
+                        dataJogo,
+                        inicioIntervalo: new Date(),
+                        fimIntervalo,
+                        anexado: 'whowins',
+                        nomeJogo,
+                        ronda,
+                        temporada,
+                        dataCriacao: new Date(),
+                        timestamp: Date.now(),
+                        userId: currentUser.uid
+                    };
+
+                    if (isWhowinsGameDuplicate(gameData, existingDuplicateIndex)) {
+                        invalidGames.push({ ...game, error: 'Jogo duplicado. Já existe na base de dados na mesma data.' });
+                        continue;
+                    }
+                    if (isWhowinsGameDuplicate(gameData, batchDuplicateIndex)) {
+                        invalidGames.push({ ...game, error: 'Jogo duplicado no texto que colou.' });
+                        continue;
+                    }
+                    addWhowinsGameToDuplicateIndex(gameData, batchDuplicateIndex);
+                    validGames.push(gameData);
+                }
+                return { validGames, invalidGames };
+            }
 
             function displayAnalysisResults(validGames, invalidGames) {
                 resultsDiv.innerHTML = ''; 
