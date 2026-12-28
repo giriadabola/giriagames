@@ -145,7 +145,10 @@
                 <div class="form-group" style="flex: 1;"><label for="multi-temporada">Temporada</label><select id="multi-temporada" name="multi-temporada" required></select></div>
                 <div class="form-group" style="flex: 1;"><label for="multi-ronda">Ronda</label><select id="multi-ronda" name="multi-ronda" required></select></div>
             </div>
-            <div class="form-group"><label for="multi-data-jogos">Data dos jogos (para listas sem data)</label><input type="date" id="multi-data-jogos"><small>Escolha a data se a lista só tiver horários. Pode manter os cabeçalhos das ligas, países, classificações e nomes repetidos.</small></div>
+            <div class="multi-add-options">
+                <div class="form-group"><label for="multi-data-jogos">Data predefinida (se faltar no texto)</label><input type="date" id="multi-data-jogos"><small>Usada apenas quando a lista não indica uma data.</small></div>
+                <div class="form-group"><label for="multi-hora-jogos">Hora predefinida (se faltar no texto)</label><input type="time" id="multi-hora-jogos" value="12:00"><small>Usada apenas nos jogos sem hora.</small></div>
+            </div>
             <div class="form-group"><label for="multi-add-textarea">Cole a lista de jogos aqui</label><textarea id="multi-add-textarea" placeholder="Exemplo:&#10;Quarta - 15.10.&#10;...&#10;16:30&#10;Mouna&#10;Mouna&#10;Racing d'Abidjan&#10;Racing d'Abidjan&#10;-&#10;-"></textarea></div>
             <button id="analyze-btn" class="submit-btn" style="margin-top: 0;">Analisar Texto</button>
             <div id="multi-add-results"></div>
@@ -160,6 +163,7 @@
         import { collection, addDoc, getDocs, query, where, doc, getDoc, updateDoc, setDoc, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
         import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js";
         import { fetchUniqueSeasons } from './js/player-season-helper.js';
+        import { parseGamesFromText } from './js/whowins-text-parser.js';
         import { addWhowinsGameToDuplicateIndex, buildWhowinsDuplicateIndex, isWhowinsGameDuplicate } from './js/whowins-game-duplicates.js';
 
         // BOA PRÁTICA: Encapsula toda a lógica dentro deste evento para garantir que o HTML está pronto.
@@ -597,7 +601,7 @@
                 analyzeBtn.textContent = 'Analisando...';
                 resultsDiv.innerHTML = 'A processar...';
                 try {
-                    const parsedGames = parseGamesFromText(text, temporada, document.getElementById('multi-data-jogos').value);
+                    const parsedGames = parseGamesFromText(text, temporada, document.getElementById('multi-data-jogos').value, document.getElementById('multi-hora-jogos').value);
                     const { validGames, invalidGames } = await processAndValidateGames(parsedGames, temporada, ronda);
                     validGamesToCreate = validGames;
                     invalidGamesToCreate = invalidGames;
@@ -668,37 +672,6 @@
                 }
             });
 
-            function parseGamesFromText(text, temporada, fallbackDate = '') {
-                const normalizedText = text.replace(/(\d{1,2}\.\d{1,2}\.(?:\d{4})?)[ \t]+((?:[01]\d|2[0-3]):[0-5]\d)/g, '$1\n$2');
-                const lines = normalizedText.split(/\r?\n/).map(line => line.trim().replace(/\\+$/, '').trim()).filter(Boolean);
-                const games = [];
-                let currentDateStr = fallbackDate;
-                const year = parseInt(temporada.split('/')[0]);
-                for (let i = 0; i < lines.length; i++) {
-                    const line = lines[i];
-                    const dateMatch = line.match(/^(?:[^\d]* - )?(\d{1,2})\.(\d{1,2})\.(?:(\d{4}))?$/);
-                    if (dateMatch) {
-                        const day = dateMatch[1].padStart(2, '0');
-                        const month = dateMatch[2].padStart(2, '0');
-                        currentDateStr = `${dateMatch[3] || year}-${month}-${day}`;
-                        continue;
-                    }
-                    const timeMatch = line.match(/^([01]\d|2[0-3]):[0-5]\d$/);
-                    if (!timeMatch) continue;
-                    if (!currentDateStr) {
-                        throw new Error('Escolha a data dos jogos ou inclua uma data no texto (ex.: Quarta - 18.11.).');
-                    }
-                    const equipaCasa = lines[i + 1];
-                    const duplicatedHome = equipaCasa && lines[i + 2] === equipaCasa;
-                    const awayIndex = i + (duplicatedHome ? 3 : 2);
-                    const equipaFora = lines[awayIndex];
-                    if (equipaCasa && equipaFora && !/^[-–—]|^\d{2}:\d{2}$/.test(equipaCasa) && !/^[-–—]|^\d{2}:\d{2}$/.test(equipaFora)) {
-                        games.push({ dataJogoStr: `${currentDateStr}T${line}`, equipaCasa, equipaFora });
-                        i = awayIndex + (lines[awayIndex + 1] === equipaFora ? 1 : 0);
-                    }
-                }
-                return games;
-            }
             async function processAndValidateGames(parsedGames, temporada, ronda) {
                 const validGames = [];
                 const invalidGames = [];
